@@ -1,0 +1,16 @@
+commit: 65a8fca72715246969b81ff825f1235914cd0927
+date: 2026-08-17T14:42:30-07:00
+claude-code: 2.1.220 (Claude Code)
+model: claude-opus-5[1m]
+tty: not a tty
+n/a
+pid: 82820
+ITERM_SESSION_ID: w9t0p4:929A3070-0553-4331-9DD9-A884CF6FC8F6
+
+folded-in: b997b41de6984985ae0f5e00aa51cee8ad3b42e3 cass/it2bind: record the test that kept the dead path alive
+commit: 1a41839d3a515773802022f8d43ab09a807bd8af
+date: 2026-08-17T14:45:46-07:00
+claude-code: 2.1.220 (Claude Code)
+model: claude-opus-5[1m]
+pid: 87046
+ITERM_SESSION_ID: w9t0p4:929A3070-0553-4331-9DD9-A884CF6FC8F6
