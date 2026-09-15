@@ -1,0 +1,12 @@
+commit: 43b42573b0308dd2fb46a895386ebe0bd49506c3
+date: 2026-09-06T07:43:40Z
+claude-code: 2.1.257
+model: claude-opus-5
+tty: not a tty
+none
+pid: 35692
+ITERM_SESSION_ID: w7t5p2:CEF1B7E3-0AB4-41F4-AB15-BD1A413158F7
+session: ff0da00f-7908-4b43-ad8d-c3fdf5d4d26d
+session_url: https://claude.ai/code/session_01Ty5QC9vvow3GnzYxk4ALPb
+slice: 1 review repairs (docs/design/usage-statistics.md)
+workflow: wf_cad36269-d91 — 5 lenses, 24 findings, 16 confirmed after adversarial verify, 30 agents
