@@ -1,1 +1,4 @@
 commit 68169d3 2026-08-03 22:35 PDT claude-code model=claude-fable-5 tty=not a tty pid=74235 ITERM_SESSION_ID=w10t0p0:E5C42DD2-B7A5-4846-A7FA-7F0717867DA3
+
+folded-in: 4f68b114ee2c7e4f34e5acc07c8444f85b347c48 transcript: render each harness in its native style
+commit 39a8689 2026-08-03 23:12 PDT claude-code model=claude-fable-5 tty=not a tty pid=28373 ITERM_SESSION_ID=w10t0p0:E5C42DD2-B7A5-4846-A7FA-7F0717867DA3
