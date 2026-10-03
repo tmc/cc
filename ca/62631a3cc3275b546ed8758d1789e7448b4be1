@@ -7,3 +7,5 @@ tty: tool pipe
 pid: 96359
 ITERM_SESSION_ID: w17t0p1:EFB3723B-4E5C-4B3E-B635-46D7BBDE19FA
 session: 01a0f102-91f1-77e2-850f-0eed4a260f59
+
+agent version: codex-cli 0.160.0
