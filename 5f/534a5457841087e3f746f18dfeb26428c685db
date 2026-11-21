@@ -1,0 +1,21 @@
+commit: 7f02c2efa3999773abedd4b6c615ce5a8f7f24ef
+date: 2026-09-06T06:41:00Z
+claude-code: 2.1.257
+model: claude-opus-5
+tty: not a tty
+none
+pid: 90470
+ITERM_SESSION_ID: w7t5p2:CEF1B7E3-0AB4-41F4-AB15-BD1A413158F7
+session: ff0da00f-7908-4b43-ad8d-c3fdf5d4d26d
+session_url: https://claude.ai/code/session_01Ty5QC9vvow3GnzYxk4ALPb
+slice: 1 of docs/design/usage-statistics.md (ccusage normalization)
+workflow: wf_764f6a3b-4a3 (4 probes landed; implement/review died on session limit, finished in main loop)
+
+commit: 5f534a5457841087e3f746f18dfeb26428c685db
+date: 2026-11-20T20:37:54-08:00
+version: codex-cli 0.171.0
+model: GPT-6
+tty: not a tty
+pid: 62420
+ITERM_SESSION_ID: w1t0p3:9EEB0124-48DC-440D-8768-736AEA735BEE
+original: 5b3e7c93a44b8d99d2a162e26ef1b966b3e62e33
