@@ -1,0 +1,10 @@
+session: 763ce2cc claude-fable-5 not a tty pid=97940 ITERM_SESSION_ID=w10t0p0:E5C42DD2-B7A5-4846-A7FA-7F0717867DA3 date=2026-08-05T17:22:22-07:00
+
+commit: 018eb84e88d26e4d951bfc0ff8d59ec8baa03919
+date: 2026-11-20T20:37:53-08:00
+version: codex-cli 0.171.0
+model: GPT-6
+tty: not a tty
+pid: 23823
+ITERM_SESSION_ID: w1t0p3:9EEB0124-48DC-440D-8768-736AEA735BEE
+original: 95c8901ced2f88efc39914376de4d5d7e89d3f76
