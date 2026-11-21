@@ -1,0 +1,24 @@
+session=ff0da00f-7908-4b43-ad8d-c3fdf5d4d26d
+date=2026-09-06T10:38:55Z
+claude-code=2.1.257 (Claude Code)
+model=claude-opus-5
+tty=not a tty pid=82439
+ITERM_SESSION_ID=w7t5p2:CEF1B7E3-0AB4-41F4-AB15-BD1A413158F7
+
+folded-in: cass: narrow the usage time index back to ts
+date: 2026-09-06T10:54:09Z
+claude-code: 2.1.257 (Claude Code)
+model: claude-opus-5
+tty: not a tty
+pid: 30539
+ITERM_SESSION_ID: w7t5p2:CEF1B7E3-0AB4-41F4-AB15-BD1A413158F7
+session: ff0da00f-7908-4b43-ad8d-c3fdf5d4d26d
+
+commit: db01b877b334930c6a52a07024dd603212b2e225
+date: 2026-11-20T20:44:49-08:00
+version: codex-cli 0.171.0
+model: GPT-6
+tty: not a tty
+pid: 23823
+ITERM_SESSION_ID: w1t0p3:9EEB0124-48DC-440D-8768-736AEA735BEE
+original: 22f20ecd7c95c5c35cc796112f0f17cca1243366
