@@ -1,0 +1,25 @@
+commit: 65a8fca72715246969b81ff825f1235914cd0927
+date: 2026-08-17T14:42:30-07:00
+claude-code: 2.1.220 (Claude Code)
+model: claude-opus-5[1m]
+tty: not a tty
+n/a
+pid: 82820
+ITERM_SESSION_ID: w9t0p4:929A3070-0553-4331-9DD9-A884CF6FC8F6
+
+folded-in: b997b41de6984985ae0f5e00aa51cee8ad3b42e3 cass/it2bind: record the test that kept the dead path alive
+commit: 1a41839d3a515773802022f8d43ab09a807bd8af
+date: 2026-08-17T14:45:46-07:00
+claude-code: 2.1.220 (Claude Code)
+model: claude-opus-5[1m]
+pid: 87046
+ITERM_SESSION_ID: w9t0p4:929A3070-0553-4331-9DD9-A884CF6FC8F6
+
+commit: 6c022d2ce03c489044bfae6f2baa44a3ad04c665
+date: 2026-11-20T20:44:49-08:00
+version: codex-cli 0.171.0
+model: GPT-6
+tty: not a tty
+pid: 23823
+ITERM_SESSION_ID: w1t0p3:9EEB0124-48DC-440D-8768-736AEA735BEE
+original: 609dea05f3587f3e83f35f86b76d5bc190cef262
