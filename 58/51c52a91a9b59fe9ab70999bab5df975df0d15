@@ -1,0 +1,19 @@
+committed 2026-07-19T21:16:16Z via claude-code model=claude-opus-4-8[1m] tty=not a tty pid=99546 ITERM_SESSION_ID=w1t0p3:32000319-77E2-4707-AB2C-F61059938C46 signed=ssh
+
+folded-in: 7175f1c21a7656c3c442fe29a111d83573facff0 ccresume: dim -info annotation and add density token
+committed 2026-07-19T21:20:11Z via claude-code model=claude-opus-4-8[1m] tty=not a tty pid=2299 ITERM_SESSION_ID=w1t0p3:32000319-77E2-4707-AB2C-F61059938C46 signed=ssh
+
+folded-in: 7b64f746388c60040dd7848cfb5f6547fb56d689 ccresume: compact the -info annotation to one line
+committed 2026-07-19T21:25:05Z via claude-code model=claude-opus-4-8[1m] pid=4350 signed=ssh
+
+folded-in: 198bdeadfcd777163f3836401d8a0bc9dffc53d3 ccresume: exclude subagents, disambiguate -info units, shorten paths
+committed 2026-07-19T21:35:16Z via claude-code model=claude-opus-4-8[1m] pid=11216 signed=ssh
+
+commit: 5851c52a91a9b59fe9ab70999bab5df975df0d15
+date: 2026-07-19T14:10:14-07:00
+version: codex-cli 0.171.0
+model: GPT-6
+tty: not a tty
+pid: 15309
+ITERM_SESSION_ID: w1t0p3:9EEB0124-48DC-440D-8768-736AEA735BEE
+original: bf0f17f5ad7fa69ca53edbd5eee3aa013554739b
