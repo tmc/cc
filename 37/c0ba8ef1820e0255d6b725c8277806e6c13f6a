@@ -1,0 +1,10 @@
+commit b01137e 2026-07-31 14:03:14 -0700 cherry-picked from tools branch via agy peer session 02B23DE7 (worktree tools-picks) claude-code:2.1.220 (Claude Code) model:claude-fable-5 ITERM_SESSION_ID:w0t0p2:C0ACF6F1-9AB2-4DBB-AEA8-0C47E7C46DF4
+
+commit: 37c0ba8ef1820e0255d6b725c8277806e6c13f6a
+date: 2026-11-20T20:37:42-08:00
+version: codex-cli 0.171.0
+model: GPT-6
+tty: not a tty
+pid: 23823
+ITERM_SESSION_ID: w1t0p3:9EEB0124-48DC-440D-8768-736AEA735BEE
+original: c72edeb9013e0a42a473f476f7121228da5d3eee
