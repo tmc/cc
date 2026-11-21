@@ -1,0 +1,13 @@
+session: 763ce2cc claude-fable-5 not a tty pid=30327 ITERM_SESSION_ID=w10t0p0:E5C42DD2-B7A5-4846-A7FA-7F0717867DA3 date=2026-08-05T16:26:42-07:00
+
+folded-in: 73bdb1c3fecfe34a643fe139457824bc1016bf7d transcript: render AskUserQuestion and sharpen tool output rendering
+session: 763ce2cc claude-fable-5 not a tty pid=49782 ITERM_SESSION_ID=w10t0p0:E5C42DD2-B7A5-4846-A7FA-7F0717867DA3 date=2026-08-05T16:44:48-07:00
+
+commit: 44910da88fdbca7993824f169cbcb235f51f270b
+date: 2026-11-20T20:37:53-08:00
+version: codex-cli 0.171.0
+model: GPT-6
+tty: not a tty
+pid: 23823
+ITERM_SESSION_ID: w1t0p3:9EEB0124-48DC-440D-8768-736AEA735BEE
+original: 12b74e807428dbb854ef9a9a0f8764dc6d7a28df
