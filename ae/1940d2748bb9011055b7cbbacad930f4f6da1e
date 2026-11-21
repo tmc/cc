@@ -1,0 +1,21 @@
+commit: 43b42573b0308dd2fb46a895386ebe0bd49506c3
+date: 2026-09-06T07:43:40Z
+claude-code: 2.1.257
+model: claude-opus-5
+tty: not a tty
+none
+pid: 35692
+ITERM_SESSION_ID: w7t5p2:CEF1B7E3-0AB4-41F4-AB15-BD1A413158F7
+session: ff0da00f-7908-4b43-ad8d-c3fdf5d4d26d
+session_url: https://claude.ai/code/session_01Ty5QC9vvow3GnzYxk4ALPb
+slice: 1 review repairs (docs/design/usage-statistics.md)
+workflow: wf_cad36269-d91 — 5 lenses, 24 findings, 16 confirmed after adversarial verify, 30 agents
+
+commit: ae1940d2748bb9011055b7cbbacad930f4f6da1e
+date: 2026-11-20T20:44:49-08:00
+version: codex-cli 0.171.0
+model: GPT-6
+tty: not a tty
+pid: 42078
+ITERM_SESSION_ID: w1t0p3:9EEB0124-48DC-440D-8768-736AEA735BEE
+original: 22e1a7f816c45c9275373723670f35fa52fd1627
