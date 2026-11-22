@@ -268,8 +268,21 @@ func run() error {
 	lines := make([]string, len(resolved))
 	runs := make([]string, len(resolved))
 	annotateCol := 0
+	scannedProcesses := *runningFlag
 	for i, r := range resolved {
 		bin, args := resumeInvocation(r.entry)
+		if bin == "agy" && isAgentStoragePath(r.target) {
+			r.target = ""
+		}
+		if bin == "agy" && !dirExists(r.target) {
+			if !scannedProcesses {
+				procs = scanProcesses()
+				scannedProcesses = true
+			}
+			if cwd := runningAntigravityWorkspace(procs, resumeToken(args), processWorkingDir); cwd != "" {
+				r.target = cwd
+			}
+		}
 		if *launchFlag {
 			if *infoFlag || *runningFlag {
 				// The command is exec'd directly, so keep the launch clean and
@@ -469,6 +482,12 @@ func resolveMatch(query string, m cc.IndexEntry) resolvedMatch {
 	if target := matchingWorkspace(query, m.FullPath); target != "" {
 		r.target = preferredProjectPath(target)
 		return r
+	}
+	if cc.Harness(m.FullPath) == "antigravity" {
+		if target := antigravityWorkspace(m.FullPath, antigravityConversationID(m)); target != "" {
+			r.target = preferredProjectPath(target)
+			return r
+		}
 	}
 	if canPreferProjectPath(query, m) && dirExists(r.target) {
 		r.target = preferredProjectPath(r.target)
@@ -2338,6 +2357,9 @@ func renderResumeCommand(projectPath, bin string, args []string) string {
 	cmd := strings.TrimSpace(strings.Join(parts, " "))
 	if projectPath == "" {
 		return cmd
+	}
+	if bin == "agy" {
+		return fmt.Sprintf("cd %s && %s", homeQuote(projectPath), cmd)
 	}
 	return fmt.Sprintf("cd %s; %s", homeQuote(projectPath), cmd)
 }

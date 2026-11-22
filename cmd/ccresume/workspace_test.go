@@ -1,13 +1,84 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/tmc/cc"
 )
+
+func TestAntigravityResumeRecordedWorkspace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, "agy")
+	t.Setenv("ANTIGRAVITY_HOME", root)
+	project := filepath.Join(home, "project with spaces")
+	session := filepath.Join(root, "brain", "conv")
+	logs := filepath.Join(session, ".system_generated", "logs")
+	for _, dir := range []string{logs, project} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeJSONL(t, filepath.Join(logs, "transcript.jsonl"), []map[string]any{
+		{"step_index": 0, "type": "USER_INPUT", "content": "hello"},
+	})
+	db, err := sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, workspace_uris TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	uri := url.URL{Scheme: "file", Path: project}
+	uris, err := json.Marshal([]string{"file:///missing", uri.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO conversation_summaries VALUES (?, ?)", "conv", string(uris)); err != nil {
+		t.Fatal(err)
+	}
+	m := cc.IndexEntry{SessionID: "ag-conv", FullPath: session, ProjectPath: session}
+	r := resolveMatch("conv", m)
+	bin, args := resumeInvocation(m)
+	got := renderResumeCommand(r.target, bin, args)
+	want := "cd ~/'project with spaces' && agy --conversation conv"
+	if got != want {
+		t.Fatalf("resume command = %q, want %q", got, want)
+	}
+}
+
+func TestRunningAntigravityWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	proc := runningProc{pid: 42, cmdline: "/bin/agy --conversation conv"}
+	for _, tt := range []struct {
+		name  string
+		procs []runningProc
+		want  string
+	}{
+		{"exact", []runningProc{proc}, dir},
+		{"prefix", []runningProc{{pid: 42, cmdline: "agy --conversation conv-other"}}, ""},
+		{"unrelated argument", []runningProc{{pid: 42, cmdline: "agy --prompt conv"}}, ""},
+		{"ambiguous", []runningProc{proc, {pid: 43, cmdline: "agy --conversation conv"}}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := runningAntigravityWorkspace(tt.procs, "conv", func(pid int) string {
+				if pid != proc.pid {
+					t.Fatalf("unexpected pid %d", pid)
+				}
+				return dir
+			})
+			if got != tt.want {
+				t.Fatalf("workspace = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestResolveMatchWorkspaceEvidence(t *testing.T) {
 	root := t.TempDir()
