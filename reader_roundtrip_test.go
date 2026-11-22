@@ -43,10 +43,13 @@ func TestSampleSessionsRoundTripNormalizedJSONL(t *testing.T) {
 			if len(got) != len(entries) {
 				t.Fatalf("decoded %d entries after round trip, want %d", len(got), len(entries))
 			}
+			// Compare canonical JSON rather than the decoded values: raw
+			// message content keeps its source bytes, and the encoder
+			// escapes characters such as < and > that the source did not.
 			for i := range entries {
-				if !reflect.DeepEqual(got[i], entries[i]) {
-					wantJSON, _ := json.Marshal(entries[i])
-					gotJSON, _ := json.Marshal(got[i])
+				wantJSON, _ := json.Marshal(entries[i])
+				gotJSON, _ := json.Marshal(got[i])
+				if !bytes.Equal(gotJSON, wantJSON) {
 					t.Fatalf("entry %d mismatch after round trip\nwant %s\n got %s", i, wantJSON, gotJSON)
 				}
 			}

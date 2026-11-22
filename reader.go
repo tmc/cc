@@ -225,6 +225,7 @@ func decodeEntryLine(line []byte) (Entry, bool) {
 		return entry, ok
 	}
 	resolvePersistedOutput(&decoded.Entry)
+	fillVirtualResults(&decoded.Entry)
 	return decoded.Entry, true
 }
 

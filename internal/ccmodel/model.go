@@ -11,6 +11,7 @@ package ccmodel
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -93,6 +94,12 @@ type Entry struct {
 	// error (Claude Code writes these with model "<synthetic>"; other
 	// readers set it when the harness records an error field).
 	IsAPIErrorMessage bool `json:"isApiErrorMessage,omitempty"`
+
+	// IsVirtual marks an entry recording a tool call made from inside a
+	// code-mode (REPL) script rather than by the model. The assistant half
+	// has model "<synthetic>" and a "repl_" tool-use ID; the user half keeps
+	// the call's output only in ToolUseResult.
+	IsVirtual bool `json:"isVirtual,omitempty"`
 
 	// Agent teams fields.
 	TeamName  string `json:"teamName,omitempty"`
@@ -332,8 +339,9 @@ type ToolUseResult struct {
 	NewString string `json:"newString,omitempty"`
 
 	// Search fields.
-	NumMatches int `json:"numMatches,omitempty"`
-	NumFiles   int `json:"numFiles,omitempty"`
+	NumMatches int      `json:"numMatches,omitempty"`
+	NumFiles   int      `json:"numFiles,omitempty"`
+	Filenames  []string `json:"filenames,omitempty"`
 
 	// AskUserQuestion fields: the questions asked and the user's answers,
 	// keyed by question text.
@@ -389,6 +397,23 @@ func (t *ToolUseResult) UnmarshalJSON(data []byte) error {
 	}
 	*t = ToolUseResult(v)
 	return nil
+}
+
+// Output returns the text output recorded in t: the bare-string result, the
+// command output, the file contents read, or the file names matched. It
+// returns "" for results that record no text, such as edits.
+func (t *ToolUseResult) Output() string {
+	switch {
+	case t.Text != "":
+		return t.Text
+	case t.Stdout != "" || t.Stderr != "":
+		return strings.TrimRight(strings.Join([]string{t.Stdout, t.Stderr}, "\n"), "\n")
+	case t.File != nil && t.File.Content != "":
+		return t.File.Content
+	case len(t.Filenames) > 0:
+		return strings.Join(t.Filenames, "\n")
+	}
+	return t.Error
 }
 
 // FileResult holds file read results.
