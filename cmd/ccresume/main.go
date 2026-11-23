@@ -468,6 +468,9 @@ func resolveMatch(query string, m cc.IndexEntry) resolvedMatch {
 	r.occurrences = countIndexOccurrences(query, m)
 	summary, err := cc.SummarizeFileCached(context.Background(), m.FullPath)
 	if err != nil {
+		if cc.Harness(m.FullPath) == "antigravity" {
+			r.target = preferredProjectPath(r.target)
+		}
 		return r
 	}
 	if summary.CWD != "" {
@@ -1475,6 +1478,17 @@ func (s searchSpec) run(since time.Duration) ([]cc.IndexEntry, error) {
 			}
 		}
 	}
+	// Structured filters require the full transcript. The CLI index covers
+	// ordinary text searches even when no transcript was exported.
+	if (s.harness == "" || s.harness == "antigravity") && s.has == "" && s.cmdText == "" && s.resultText == "" && s.wrote == "" {
+		for _, brain := range antigravityBrains() {
+			indexed, err := antigravityIndexMatches(brain, s.query, time.Now().Add(-since), *pathsFlag && !*launchFlag)
+			if err != nil {
+				return nil, fmt.Errorf("search Antigravity index in %s: %w", filepath.Dir(brain), err)
+			}
+			matches = mergeEntries(matches, indexed)
+		}
+	}
 	matches = filterMatches(matches, s.dir, s.harness)
 
 	return matches, nil
@@ -1550,19 +1564,27 @@ func sessionRoots() ([]searchRoot, error) {
 			roots = append(roots, searchRoot{dir: d, kind: "pi"})
 		}
 	}
-	var brain string
-	if ah, _ := ccpaths.AntigravityHome(); ah != "" {
-		brain = filepath.Join(ah, "brain")
+	for _, brain := range antigravityBrains() {
 		if dirExists(brain) {
 			roots = append(roots, searchRoot{dir: brain, kind: "antigravity"})
 		}
 	}
-	if gh != "" {
-		if d := filepath.Join(gh, "antigravity-cli", "brain"); d != brain && dirExists(d) {
-			roots = append(roots, searchRoot{dir: d, kind: "antigravity"})
+	return roots, nil
+}
+
+// antigravityBrains returns the export directories for both Antigravity homes.
+func antigravityBrains() []string {
+	var brains []string
+	if ah, _ := ccpaths.AntigravityHome(); ah != "" {
+		brains = append(brains, filepath.Join(ah, "brain"))
+	}
+	if gh, _ := ccpaths.GeminiHome(); gh != "" {
+		brain := filepath.Join(gh, "antigravity-cli", "brain")
+		if len(brains) == 0 || brains[0] != brain {
+			brains = append(brains, brain)
 		}
 	}
-	return roots, nil
+	return brains
 }
 
 // scanResult holds the two passes scanRecentSessions makes over one set of

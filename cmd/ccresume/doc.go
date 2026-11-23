@@ -35,6 +35,10 @@
 // matches, ccresume says so on stderr and searches all history. Passing -since
 // explicitly bounds the search for real, and no widening happens.
 //
+// Ordinary Antigravity queries also search its local conversation index.
+// A conversation found through the index can have a resume command even
+// when Antigravity has not exported a transcript for -paths.
+//
 // # Usage
 //
 //	ccresume [flags] [query...]
