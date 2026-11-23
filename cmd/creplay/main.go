@@ -29,7 +29,11 @@ type Message struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message,omitempty"`
-	raw string // Store raw JSON for debugging
+	// IsVirtual and ToolUseResult carry the output of a tool called from a
+	// code-mode script, whose tool_result block Claude Code leaves empty.
+	IsVirtual     bool              `json:"isVirtual,omitempty"`
+	ToolUseResult *cc.ToolUseResult `json:"toolUseResult,omitempty"`
+	raw           string            // Store raw JSON for debugging
 }
 
 // String returns a formatted representation of the message
@@ -37,6 +41,12 @@ func (m Message) String() string {
 	role := m.Type
 	if m.Message != nil {
 		role = m.Message.Role
+	}
+
+	if m.IsVirtual && m.ToolUseResult != nil {
+		if out := m.ToolUseResult.Output(); out != "" {
+			return fmt.Sprintf("[%s] %s", role, out)
+		}
 	}
 
 	var content string

@@ -76,3 +76,19 @@ func writeReplayFile(t *testing.T, path, text string) {
 		t.Fatal(err)
 	}
 }
+
+func TestMessageStringCodeModeResult(t *testing.T) {
+	messages, _, file, err := loadMessages("../../testdata/repl-session.jsonl", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file != nil {
+		file.Close()
+	}
+	for _, m := range messages {
+		if m.String() == "[user] nested-bash" {
+			return
+		}
+	}
+	t.Fatal("no message shows the nested Bash output")
+}

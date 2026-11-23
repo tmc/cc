@@ -50,3 +50,16 @@ func writeHistoryFile(t *testing.T, path, data string) {
 		t.Fatal(err)
 	}
 }
+
+func TestSearchFileCodeModeResult(t *testing.T) {
+	matches, err := searchFile("../../testdata/repl-session.jsonl", regexp.MustCompile("nested-bash"))
+	if err != nil {
+		t.Fatalf("searchFile: %v", err)
+	}
+	for _, m := range matches {
+		if m.Content == "nested-bash" {
+			return
+		}
+	}
+	t.Fatalf("no match carries the nested Bash output: %#v", matches)
+}

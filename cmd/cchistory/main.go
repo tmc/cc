@@ -48,7 +48,11 @@ type sessionMessage struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message,omitempty"`
-	raw string
+	// IsVirtual and ToolUseResult carry the output of a tool called from a
+	// code-mode script, whose tool_result block Claude Code leaves empty.
+	IsVirtual     bool              `json:"isVirtual,omitempty"`
+	ToolUseResult *cc.ToolUseResult `json:"toolUseResult,omitempty"`
+	raw           string
 }
 
 // searchMatch represents a search result.
@@ -438,6 +442,11 @@ func getMessageType(msg sessionMessage) string {
 }
 
 func extractContent(msg sessionMessage) string {
+	if msg.IsVirtual && msg.ToolUseResult != nil {
+		if out := msg.ToolUseResult.Output(); out != "" {
+			return out
+		}
+	}
 	// Try message.content first
 	if msg.Message != nil && msg.Message.Content != nil {
 		return extractFromContent(msg.Message.Content)
