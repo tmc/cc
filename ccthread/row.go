@@ -91,12 +91,13 @@ type Policy struct {
 const defaultMaxResult = 8 << 10
 
 // Rows converts session entries to rows. Sidechain (subagent) entries, meta
-// entries, and compaction summaries are skipped; every remaining user and
-// assistant content block becomes one row.
+// entries, compaction summaries, and the virtual entries recording tool calls
+// made from code-mode scripts are skipped; every remaining user and assistant
+// content block becomes one row.
 func Rows(entries []cc.Entry, p Policy) []Row {
 	var rows []Row
 	for _, e := range entries {
-		if e.Message == nil || e.IsSidechain || e.IsMeta || e.IsCompactSummary || e.IsAPIErrorMessage {
+		if e.Message == nil || e.IsSidechain || e.IsMeta || e.IsCompactSummary || e.IsAPIErrorMessage || e.IsVirtual {
 			continue
 		}
 		if e.Type != "user" && e.Type != "assistant" {
