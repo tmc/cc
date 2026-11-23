@@ -545,3 +545,28 @@ func solidPNG(c color.RGBA) []byte {
 	_ = png.Encode(&buf, img)
 	return buf.Bytes()
 }
+
+func TestRunMarkdownCodeMode(t *testing.T) {
+	resetFlagsForTest()
+	topts.Format = "markdown"
+
+	var out bytes.Buffer
+	if err := runFormat(&out, []string{"../../testdata/repl-session.jsonl"}); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	got := out.String()
+	for _, want := range []string{
+		"### Tool: `REPL`",
+		"```js",
+		"const sid='fa5c9eff-f4e5-428a-846b-617691308cf7';",
+		"### Tool: `Bash`",
+		"echo nested-bash",
+		"nested-bash\n```",
+		"hello\nthere",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("markdown output missing %q\n%s", want, got)
+		}
+	}
+}

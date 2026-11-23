@@ -605,6 +605,9 @@ func (f *Formatter) toolCommand(block cc.ContentBlock) string {
 }
 
 func (f *Formatter) toolBlock(block cc.ContentBlock) string {
+	if code := replCode(block); code != "" {
+		return f.redactText(code)
+	}
 	cmd := f.toolCommand(block)
 	if cmd != "" {
 		return cmd
@@ -642,6 +645,13 @@ func (f *Formatter) markdownToolLine(block cc.ContentBlock) string {
 
 func toolSummary(block cc.ContentBlock) string {
 	switch block.Name {
+	case "REPL":
+		var input struct {
+			Description string `json:"description"`
+		}
+		if json.Unmarshal(block.Input, &input) == nil {
+			return input.Description
+		}
 	case "Workflow":
 		var input struct {
 			Script     string `json:"script"`
@@ -936,10 +946,26 @@ func validateChoice(name, got string, vals ...string) error {
 	return fmt.Errorf("invalid %s %q", name, got)
 }
 
+// replCode returns the JavaScript a code-mode REPL call ran, or "".
+func replCode(block cc.ContentBlock) string {
+	if block.Name != "REPL" {
+		return ""
+	}
+	var input struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(block.Input, &input) != nil {
+		return ""
+	}
+	return strings.TrimSpace(input.Code)
+}
+
 func toolLanguage(block cc.ContentBlock) string {
 	switch block.Name {
 	case "Bash":
 		return "sh"
+	case "REPL":
+		return "js"
 	case "WebSearch":
 		return "text"
 	default:
