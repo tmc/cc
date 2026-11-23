@@ -125,7 +125,10 @@ func Transform(entries []cc.Entry, opts Options) (*Sample, error) {
 		meta  Meta
 	)
 	for _, e := range entries {
-		if e.IsMeta || e.Message == nil {
+		// A virtual entry records a tool call a code-mode script made. The
+		// model wrote the script (the REPL call), not the nested call, so
+		// training on it would teach output the model never produced.
+		if e.IsMeta || e.IsVirtual || e.Message == nil {
 			continue
 		}
 		if e.Type != RoleUser && e.Type != RoleAssistant {
