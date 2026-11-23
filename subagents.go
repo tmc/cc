@@ -26,7 +26,8 @@ type Subagent struct {
 }
 
 // Subagents reads direct child transcripts and their parent linkage. Claude
-// children are found in <path-without-.jsonl>/subagents/agent-*.jsonl; Codex
+// children are found in <path-without-.jsonl>/subagents/agent-*.jsonl and
+// <path-without-.jsonl>/subagents/workflows/wf_*/agent-*.jsonl; Codex
 // children are found by ParentThreadID in the containing sessions tree.
 // Missing Claude subagent directories return no children. Read and metadata
 // errors are returned instead of silently omitting children. A canceled context
@@ -57,12 +58,12 @@ func Subagents(ctx context.Context, path string) ([]Subagent, error) {
 		return nil, nil
 	}
 	dir := filepath.Join(strings.TrimSuffix(path, ".jsonl"), "subagents")
-	files, err := os.ReadDir(dir)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
+	sources, err := claudeSubagentFiles(dir)
 	if err != nil {
-		return nil, fmt.Errorf("read subagents: %w", err)
+		return nil, err
+	}
+	if len(sources) == 0 {
+		return nil, nil
 	}
 	notes := make(map[string]TaskNotification)
 	for _, e := range parent {
@@ -75,19 +76,15 @@ func Subagents(ctx context.Context, path string) ([]Subagent, error) {
 		}
 	}
 	var result []Subagent
-	for _, file := range files {
+	for _, source := range sources {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		name := file.Name()
-		if file.IsDir() || !strings.HasPrefix(name, "agent-") || !strings.HasSuffix(name, ".jsonl") {
-			continue
-		}
+		name := filepath.Base(source)
 		id := strings.TrimSuffix(strings.TrimPrefix(name, "agent-"), ".jsonl")
 		if id == "" {
 			continue
 		}
-		source := filepath.Join(dir, name)
 		entries, err := ReadFile(ctx, source)
 		if err != nil {
 			return nil, fmt.Errorf("read subagent %q: %w", source, err)
@@ -96,15 +93,67 @@ func Subagents(ctx context.Context, path string) ([]Subagent, error) {
 		if err != nil {
 			return nil, err
 		}
-		child := Subagent{ParentSessionID: parentID, AgentID: id, SourcePath: source, Entries: entries, Meta: meta, IsCompaction: strings.HasPrefix(id, "acompact")}
+		child := Subagent{
+			ParentSessionID: parentID,
+			AgentID:         id,
+			SourcePath:      source,
+			ToolUseID:       meta.ToolUseID,
+			Entries:         entries,
+			Meta:            meta,
+			IsCompaction:    strings.HasPrefix(id, "acompact"),
+		}
 		if note, ok := notes[id]; ok {
 			child.Notification = &note
-			child.ToolUseID = note.ToolUseID
+			if note.ToolUseID != "" {
+				child.ToolUseID = note.ToolUseID
+			}
 		}
 		tagSubagent(&child)
 		result = append(result, child)
 	}
 	return result, nil
+}
+
+func claudeSubagentFiles(dir string) ([]string, error) {
+	files, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read subagents: %w", err)
+	}
+	var sources []string
+	appendAgentFiles := func(d string, entries []os.DirEntry) {
+		for _, file := range entries {
+			name := file.Name()
+			if file.IsDir() || !strings.HasPrefix(name, "agent-") || !strings.HasSuffix(name, ".jsonl") {
+				continue
+			}
+			sources = append(sources, filepath.Join(d, name))
+		}
+	}
+	appendAgentFiles(dir, files)
+
+	wfDir := filepath.Join(dir, "workflows")
+	wfEntries, err := os.ReadDir(wfDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return sources, nil
+		}
+		return nil, fmt.Errorf("read workflow subagents: %w", err)
+	}
+	for _, wf := range wfEntries {
+		if !wf.IsDir() || !strings.HasPrefix(wf.Name(), "wf_") {
+			continue
+		}
+		runDir := filepath.Join(wfDir, wf.Name())
+		runFiles, err := os.ReadDir(runDir)
+		if err != nil {
+			return nil, fmt.Errorf("read workflow subagents %q: %w", runDir, err)
+		}
+		appendAgentFiles(runDir, runFiles)
+	}
+	return sources, nil
 }
 
 func tagSubagent(child *Subagent) {

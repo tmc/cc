@@ -118,8 +118,16 @@ var errNotTaskNotification = fmt.Errorf("not a task notification")
 // SubagentMeta is the parsed content of agent-<agentId>.meta.json,
 // the sidecar Claude Code writes next to each subagent JSONL.
 type SubagentMeta struct {
-	AgentType   string `json:"agentType,omitempty"`
-	Description string `json:"description,omitempty"`
+	AgentType             string `json:"agentType,omitempty"`
+	Description           string `json:"description,omitempty"`
+	IsBuiltIn             bool   `json:"isBuiltIn,omitempty"`
+	ToolUseID             string `json:"toolUseId,omitempty"`
+	ParentAgentID         string `json:"parentAgentId,omitempty"`
+	SpawnDepth            int    `json:"spawnDepth,omitempty"`
+	RequestShape          string `json:"requestShape,omitempty"`
+	RequestNonInteractive bool   `json:"requestNonInteractive,omitempty"`
+	PickedEffortModel     string `json:"pickedEffortModel,omitempty"`
+	Finished              *bool  `json:"finished,omitempty"`
 }
 
 // ReadSubagentMeta reads a subagent meta.json sidecar. When the file does

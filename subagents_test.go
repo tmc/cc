@@ -112,3 +112,75 @@ func TestSubagentMetadataError(t *testing.T) {
 		t.Fatal("malformed metadata error hidden")
 	}
 }
+
+func TestSubagentMetaFieldsAndWorkflows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "parent.jsonl")
+	writeTestFile(t, path, `{"type":"user","sessionId":"p","message":{"role":"user","content":"hi"}}`+"\n")
+
+	subDir := filepath.Join(filepath.Dir(path), "parent", "subagents")
+	writeTestFile(t, filepath.Join(subDir, "agent-top.jsonl"), `{"type":"assistant","sessionId":"p","message":{"role":"assistant","content":"top"}}`+"\n")
+	writeTestFile(t, filepath.Join(subDir, "agent-top.meta.json"), `{
+		"agentType":"general-purpose",
+		"isBuiltIn":true,
+		"description":"top agent",
+		"toolUseId":"toolu_top",
+		"parentAgentId":"agent-root",
+		"spawnDepth":1,
+		"requestShape":"background",
+		"requestNonInteractive":true,
+		"pickedEffortModel":"fable",
+		"finished":true
+	}`)
+
+	wfDir := filepath.Join(subDir, "workflows", "wf_123")
+	writeTestFile(t, filepath.Join(wfDir, "agent-wf1.jsonl"), `{"type":"assistant","sessionId":"p","message":{"role":"assistant","content":"wf"}}`+"\n")
+	writeTestFile(t, filepath.Join(wfDir, "agent-wf1.meta.json"), `{
+		"agentType":"workflow-worker",
+		"isBuiltIn":false,
+		"description":"wf worker",
+		"toolUseId":"toolu_wf1",
+		"parentAgentId":"agent-top",
+		"spawnDepth":2,
+		"requestShape":"workflow",
+		"requestNonInteractive":false,
+		"pickedEffortModel":"opus",
+		"finished":null
+	}`)
+	// Non-wf_ directory under workflows should be ignored.
+	writeTestFile(t, filepath.Join(subDir, "workflows", "other", "agent-skip.jsonl"), `{"type":"assistant","sessionId":"p","message":{"role":"assistant","content":"skip"}}`+"\n")
+
+	children, err := Subagents(context.Background(), path)
+	if err != nil {
+		t.Fatalf("Subagents: %v", err)
+	}
+	if len(children) != 2 {
+		t.Fatalf("len(children) = %d, want 2: %+v", len(children), children)
+	}
+
+	byID := map[string]Subagent{}
+	for _, c := range children {
+		byID[c.AgentID] = c
+	}
+
+	top, ok := byID["top"]
+	if !ok {
+		t.Fatalf("missing top subagent: %+v", children)
+	}
+	if top.ToolUseID != "toolu_top" || !top.Meta.IsBuiltIn || top.Meta.ParentAgentID != "agent-root" ||
+		top.Meta.SpawnDepth != 1 || top.Meta.RequestShape != "background" ||
+		!top.Meta.RequestNonInteractive || top.Meta.PickedEffortModel != "fable" ||
+		top.Meta.Finished == nil || !*top.Meta.Finished {
+		t.Fatalf("top = %+v, meta = %+v", top, top.Meta)
+	}
+
+	wf, ok := byID["wf1"]
+	if !ok {
+		t.Fatalf("missing workflow subagent: %+v", children)
+	}
+	if wf.ToolUseID != "toolu_wf1" || wf.Meta.IsBuiltIn || wf.Meta.ParentAgentID != "agent-top" ||
+		wf.Meta.SpawnDepth != 2 || wf.Meta.RequestShape != "workflow" ||
+		wf.Meta.RequestNonInteractive || wf.Meta.PickedEffortModel != "opus" ||
+		wf.Meta.Finished != nil {
+		t.Fatalf("wf = %+v, meta = %+v", wf, wf.Meta)
+	}
+}
