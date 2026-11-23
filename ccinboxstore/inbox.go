@@ -14,6 +14,9 @@ import (
 
 // InboxMessage is a single message in an agent's inbox file.
 type InboxMessage struct {
+	MsgV      int    `json:"msgV,omitempty"`
+	MsgID     string `json:"msg_id,omitempty"`
+	Type      string `json:"type,omitempty"`
 	From      string `json:"from"`
 	Text      string `json:"text"`
 	Summary   string `json:"summary,omitempty"`

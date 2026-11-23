@@ -2,7 +2,9 @@ package ccinboxstore
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -116,5 +118,40 @@ func TestParseMessageStructured(t *testing.T) {
 				t.Errorf("ParseMessage(%q) = %+v, want %+v", tt.text, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestInboxMessageExtraFields(t *testing.T) {
+	t.Setenv("CC_TEAMS_DIR", t.TempDir())
+
+	want := InboxMessage{
+		MsgV:  1,
+		MsgID: "91fe7ba2-8c22-4f09-99f7-da76bbf2bb97",
+		Type:  "message",
+		From:  "team-lead",
+		Text:  "proceed",
+	}
+	if err := AppendInbox(context.Background(), "review", "worker", want); err != nil {
+		t.Fatalf("AppendInbox: %v", err)
+	}
+	got, err := ReadInbox(context.Background(), "review", "worker")
+	if err != nil {
+		t.Fatalf("ReadInbox: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("len(got) = %d, want 1", len(got))
+	}
+	if got[0].MsgV != want.MsgV || got[0].MsgID != want.MsgID || got[0].Type != want.Type {
+		t.Errorf("got = %+v, want MsgV=%d MsgID=%q Type=%q", got[0], want.MsgV, want.MsgID, want.Type)
+	}
+
+	b, err := json.Marshal(InboxMessage{From: "a", Text: "b", Timestamp: "t"})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	for _, omitted := range []string{"msgV", "msg_id", "type"} {
+		if strings.Contains(string(b), omitted) {
+			t.Errorf("expected %q to be omitted when zero: %s", omitted, b)
+		}
 	}
 }
