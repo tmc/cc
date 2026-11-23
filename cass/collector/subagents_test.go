@@ -691,3 +691,51 @@ func TestExtractSubagentRuns_MissingNotificationStatusUnknown(t *testing.T) {
 		t.Errorf("StartedAt should still come from JSONL even without notification")
 	}
 }
+
+// TestExtractSubagentRuns_CodeMode covers an agent spawned from a code-mode
+// script: the spawning call is a virtual Agent tool_use with a "repl_" ID, the
+// meta sidecar names that ID, and no task notification has been recorded.
+func TestExtractSubagentRuns_CodeMode(t *testing.T) {
+	root := t.TempDir()
+	proj := projectRoot(root, "-tmp-fixture")
+	parentID := "46464646-4646-4646-4646-464646464646"
+	parentPath := filepath.Join(proj, parentID+".jsonl")
+	t0 := time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC)
+	agentID := "a9519b6d1079862f0"
+	callID := "repl_e5dd7aa9-c365-4f9a-a657-30ff5c61262d"
+
+	writeJSONL(t, parentPath, []jsonlEntry{
+		{"type": "user", "uuid": "u1", "sessionId": parentID, "timestamp": t0.Format(time.RFC3339Nano), "message": map[string]any{"role": "user", "content": "probe"}},
+		{
+			"type": "assistant", "uuid": "a1", "sessionId": parentID, "isVirtual": true,
+			"timestamp": t0.Add(time.Second).Format(time.RFC3339Nano),
+			"message": map[string]any{
+				"role": "assistant", "model": "<synthetic>",
+				"content": []any{map[string]any{
+					"type": "tool_use", "id": callID, "name": "Agent",
+					"input": map[string]any{"subagent_type": "general-purpose", "model": "haiku"},
+				}},
+			},
+		},
+	})
+	subDir := filepath.Join(proj, parentID, "subagents")
+	writeJSONL(t, filepath.Join(subDir, "agent-"+agentID+".jsonl"), []jsonlEntry{
+		{"type": "assistant", "uuid": "s1", "sessionId": parentID, "agentId": agentID, "isSidechain": true, "timestamp": t0.Add(2 * time.Second).Format(time.RFC3339Nano), "message": map[string]any{"role": "assistant", "model": "claude-haiku-5-5", "content": []any{map[string]any{"type": "text", "text": "pong"}}}},
+	})
+	meta := `{"agentType":"general-purpose","toolUseId":"` + callID + `","enclosingToolUseId":"toolu_01B4AcjaJoVER78JGvUUQSHv","model":"haiku"}`
+	if err := os.WriteFile(filepath.Join(subDir, "agent-"+agentID+".meta.json"), []byte(meta), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sess := findSession(t, scanCollector(t, root))
+	run := findRun(t, sess.Subagents, agentID)
+	if run.ToolUseID != callID {
+		t.Errorf("ToolUseID = %q, want %q", run.ToolUseID, callID)
+	}
+	if run.AgentType != "general-purpose" {
+		t.Errorf("AgentType = %q, want general-purpose", run.AgentType)
+	}
+	if run.Model != "claude-haiku-5-5" {
+		t.Errorf("Model = %q, want claude-haiku-5-5", run.Model)
+	}
+}

@@ -129,6 +129,8 @@ func TestSubagentMetaFieldsAndWorkflows(t *testing.T) {
 		"requestShape":"background",
 		"requestNonInteractive":true,
 		"pickedEffortModel":"fable",
+		"enclosingToolUseId":"toolu_enclosing",
+		"model":"haiku",
 		"finished":true
 	}`)
 
@@ -169,6 +171,7 @@ func TestSubagentMetaFieldsAndWorkflows(t *testing.T) {
 	if top.ToolUseID != "toolu_top" || !top.Meta.IsBuiltIn || top.Meta.ParentAgentID != "agent-root" ||
 		top.Meta.SpawnDepth != 1 || top.Meta.RequestShape != "background" ||
 		!top.Meta.RequestNonInteractive || top.Meta.PickedEffortModel != "fable" ||
+		top.Meta.EnclosingToolUseID != "toolu_enclosing" || top.Meta.Model != "haiku" ||
 		top.Meta.Finished == nil || !*top.Meta.Finished {
 		t.Fatalf("top = %+v, meta = %+v", top, top.Meta)
 	}

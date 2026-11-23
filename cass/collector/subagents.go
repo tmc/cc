@@ -82,6 +82,7 @@ func extractSubagentRuns(ctx context.Context, sessionPath string, parentEntries 
 		if meta, err := cc.ReadSubagentMeta(metaPath); err == nil {
 			run.AgentType = meta.AgentType
 			run.Description = meta.Description
+			run.ToolUseID = meta.ToolUseID
 			if _, statErr := os.Stat(metaPath); statErr == nil {
 				run.MetaPath = metaPath
 			}
@@ -90,7 +91,9 @@ func extractSubagentRuns(ctx context.Context, sessionPath string, parentEntries 
 		if note, ok := notes[agentID]; ok {
 			run.EnqueuedAt = note.enqueuedAt
 			run.DequeuedAt = note.dequeuedAt
-			run.ToolUseID = note.notification.ToolUseID
+			if id := note.notification.ToolUseID; id != "" {
+				run.ToolUseID = id
+			}
 			run.OutputFile = note.notification.OutputFile
 			run.WorktreePath = note.notification.WorktreePath
 			run.WorktreeBranch = note.notification.WorktreeBranch
@@ -100,9 +103,9 @@ func extractSubagentRuns(ctx context.Context, sessionPath string, parentEntries 
 			if s := note.notification.Status; s != "" {
 				run.Status = s
 			}
-			if task := taskToolUses[run.ToolUseID]; task.model != "" || task.agentType != "" {
-				applyTaskToolUse(&run, task)
-			}
+		}
+		if task := taskToolUses[run.ToolUseID]; task.model != "" || task.agentType != "" {
+			applyTaskToolUse(&run, task)
 		}
 
 		runs = append(runs, run)
@@ -124,7 +127,7 @@ func populateRunFromEntries(run *cass.SubagentRun, entries []cc.Entry) {
 			}
 			run.EndedAt = e.Timestamp
 		}
-		if run.Model == "" && e.Message != nil && e.Message.Model != "" {
+		if run.Model == "" && !e.IsVirtual && e.Message != nil && e.Message.Model != "" {
 			run.Model = e.Message.Model
 		}
 	}
@@ -232,7 +235,7 @@ func indexTaskToolUses(entries []cc.Entry) map[string]taskToolUseRecord {
 			continue
 		}
 		for _, b := range e.Message.ToolUses() {
-			if b.Name != "Task" || b.ID == "" || len(b.Input) == 0 {
+			if (b.Name != "Task" && b.Name != "Agent") || b.ID == "" || len(b.Input) == 0 {
 				continue
 			}
 			var in struct {
