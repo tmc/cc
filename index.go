@@ -369,10 +369,9 @@ func antigravityIndexEntry(path string, cutoff time.Time, project string) *Index
 	// same transcripts last time. The cache is only consulted for an unfiltered
 	// scan: a project query matches against the whole transcript, not just the
 	// fields an entry keeps.
-	logs := filepath.Join(path, ".system_generated", "logs")
 	stamp := ""
 	if project == "" {
-		stamp = stampFiles(filepath.Join(logs, "transcript.jsonl"), filepath.Join(logs, "transcript_full.jsonl"))
+		stamp = sessionStamp(path)
 		if e, ok := sessionCache.get(path, stamp); ok {
 			if e.ModifiedTime().Before(cutoff) {
 				return nil

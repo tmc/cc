@@ -37,13 +37,30 @@ type cachedSummary struct {
 	Summary SessionSummary `json:"summary"`
 }
 
-// cacheFormat is the on-disk layout; bump the file name to invalidate.
+// cacheFormat is the on-disk layout. Renaming the file discards every record,
+// including antigravity ones that take a gigabyte parse to rebuild; to
+// invalidate records after a change to what is derived from a session, raise
+// sessionVersion or antigravityVersion instead.
 type cacheFormat struct {
 	Entries   map[string]cachedEntry   `json:"entries"`
 	Summaries map[string]cachedSummary `json:"summaries,omitempty"`
 }
 
 var sessionCache entryCache
+
+// The versions of the code that derives cached records from sessions. A
+// record's stamp carries the version of the code that built it, so raising a
+// version makes the records it covers miss and be rebuilt, while records of
+// other harnesses are kept. Raise sessionVersion when a reader or [Summarize]
+// changes what it derives from a session of any harness but antigravity, and
+// antigravityVersion when it changes for antigravity. Version 0 adds nothing to
+// the stamp, matching records written before versions existed.
+const (
+	// sessionVersion 1: code-mode virtual entries no longer count as
+	// assistant messages.
+	sessionVersion     = 1
+	antigravityVersion = 0
+)
 
 func cacheFile() (string, error) {
 	dir, err := os.UserCacheDir()
@@ -169,17 +186,30 @@ func (c *entryCache) prune() {
 
 // sessionStamp renders the validity stamp for the session at path: the file
 // itself, or, for a session held in a directory, the transcripts it is read
-// from.
+// from, followed by the version of the code that derives records from it.
 func sessionStamp(path string) string {
 	info, err := os.Stat(path)
 	if err != nil {
 		return ""
 	}
-	if !info.IsDir() {
-		return stampFiles(path)
+	var s string
+	if info.IsDir() {
+		logs := filepath.Join(path, ".system_generated", "logs")
+		s = stampFiles(filepath.Join(logs, "transcript.jsonl"), filepath.Join(logs, "transcript_full.jsonl"))
+	} else {
+		s = stampFiles(path)
 	}
-	logs := filepath.Join(path, ".system_generated", "logs")
-	return stampFiles(filepath.Join(logs, "transcript.jsonl"), filepath.Join(logs, "transcript_full.jsonl"))
+	if s == "" {
+		return ""
+	}
+	v := sessionVersion
+	if Harness(path) == "antigravity" {
+		v = antigravityVersion
+	}
+	if v > 0 {
+		s += fmt.Sprintf("v%d;", v)
+	}
+	return s
 }
 
 // SummarizeFileCached is [SummarizeFile] backed by an on-disk cache of
