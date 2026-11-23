@@ -37,3 +37,20 @@ func TestReadFileVirtualResults(t *testing.T) {
 		}
 	}
 }
+
+func TestSummarizeVirtualEntries(t *testing.T) {
+	s, err := cc.SummarizeFile(context.Background(), "testdata/repl-session.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two model-written messages (REPL, Poll) and three virtual tool calls.
+	if s.AsstMessages != 2 {
+		t.Errorf("AsstMessages = %d, want 2", s.AsstMessages)
+	}
+	if s.ToolUses != 5 {
+		t.Errorf("ToolUses = %d, want 5", s.ToolUses)
+	}
+	if s.Model == "<synthetic>" {
+		t.Errorf("Model = %q, want the model that wrote the session", s.Model)
+	}
+}

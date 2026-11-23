@@ -715,9 +715,13 @@ func (sum *summarizer) add(e Entry) {
 				s.Model = e.Message.Model
 			}
 		case "assistant":
-			s.AsstMessages++
-			if s.Model == "" && e.Message.Model != "" {
-				s.Model = e.Message.Model
+			// A virtual entry records a tool call made from a code-mode
+			// script; it is not a message the model wrote.
+			if !e.IsVirtual {
+				s.AsstMessages++
+				if s.Model == "" && e.Message.Model != "" {
+					s.Model = e.Message.Model
+				}
 			}
 			// Count tool uses.
 			var blocks []ContentBlock
