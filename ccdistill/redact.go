@@ -79,6 +79,19 @@ func Redact(s *Sample) int {
 	return n
 }
 
+// RedactString applies the same rules as Redact to a single string and returns
+// the result with the number of substitutions made.
+func RedactString(s string) (string, int) {
+	return redactCount(s)
+}
+
+// RedactJSON applies the same rules as Redact to the string values of a JSON
+// document, leaving object keys intact. The result is valid JSON whenever raw
+// is.
+func RedactJSON(raw json.RawMessage) (json.RawMessage, int) {
+	return redactRaw(raw, 0)
+}
+
 // redactInto applies the redaction engine to s and adds its substitution count
 // to acc, returning the redacted string and the new running total.
 func redactInto(s string, acc int) (string, int) {
