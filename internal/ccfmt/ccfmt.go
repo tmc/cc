@@ -100,6 +100,10 @@ func (f *Formatter) Format(w io.Writer, args []string) error {
 	}
 
 	switch f.opts.Format {
+	case "text", "markdown", "md":
+		entries = transcript.FoldScriptErrors(entries)
+	}
+	switch f.opts.Format {
 	case "text":
 		return f.writeText(w, source, entries)
 	case "transcript":
@@ -343,6 +347,16 @@ func (f *Formatter) writeMarkdownEntryBody(w io.Writer, e cc.Entry) error {
 		}
 		if e.Message != nil && e.Type == "assistant" && f.opts.Tools != "omit" {
 			for _, tool := range e.Message.ToolUses() {
+				if transcript.IsScriptError(tool.ID) {
+					// An error FoldScriptErrors could not attribute; its
+					// input is empty.
+					if f.opts.Tools == "summary" {
+						fmt.Fprintln(w, "- REPL script error")
+					} else {
+						fmt.Fprint(w, "### REPL script error\n\n")
+					}
+					continue
+				}
 				if f.opts.Tools == "summary" {
 					fmt.Fprintf(w, "- %s\n", f.markdownToolLine(tool))
 					continue
@@ -623,6 +637,9 @@ func (f *Formatter) toolBlock(block cc.ContentBlock) string {
 }
 
 func (f *Formatter) textToolLine(block cc.ContentBlock) string {
+	if transcript.IsScriptError(block.ID) {
+		return "REPL script error"
+	}
 	if s := toolSummary(block); s != "" {
 		return "tool " + block.Name + ": " + f.limitText(s)
 	}

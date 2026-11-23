@@ -570,3 +570,67 @@ func TestRunMarkdownCodeMode(t *testing.T) {
 		}
 	}
 }
+
+func TestRunScriptErrorUnlinked(t *testing.T) {
+	data, err := os.ReadFile("../../testdata/repl-error-session.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for l := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+		if !strings.Contains(l, `"content":"(dispatched #100)"`) {
+			lines = append(lines, l)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	writeFile(t, path, strings.Join(lines, "\n")+"\n")
+	for _, tt := range []struct {
+		format string
+		want   string
+	}{
+		{"text", "[assistant]\nREPL script error\n"},
+		{"markdown", "### REPL script error\n\n## Tool Result"},
+	} {
+		t.Run(tt.format, func(t *testing.T) {
+			resetFlagsForTest()
+			topts.Format = tt.format
+
+			var out bytes.Buffer
+			if err := runFormat(&out, []string{path}); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			if got := out.String(); !strings.Contains(got, tt.want) {
+				t.Errorf("output missing %q\n%s", tt.want, got)
+			}
+		})
+	}
+}
+
+func TestRunScriptError(t *testing.T) {
+	for _, tt := range []struct {
+		format string
+		want   string
+	}{
+		{"text", "(dispatched #100)\nScript error: ShellError: [still running]"},
+		{"markdown", "(dispatched #100)\nScript error: ShellError: [still running]"},
+		{"transcript", "(dispatched #100)\n     Script error: ShellError: [still running]"},
+	} {
+		t.Run(tt.format, func(t *testing.T) {
+			resetFlagsForTest()
+			topts.Format = tt.format
+			topts.Width = 200
+
+			var out bytes.Buffer
+			if err := runFormat(&out, []string{"../../testdata/repl-error-session.jsonl"}); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			got := out.String()
+			if !strings.Contains(got, tt.want) {
+				t.Errorf("output missing %q\n%s", tt.want, got)
+			}
+			if strings.Count(got, "ShellError: [still running]") != 2 {
+				t.Errorf("want the error once under its call and once in the Poll event\n%s", got)
+			}
+		})
+	}
+}
