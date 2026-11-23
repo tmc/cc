@@ -84,7 +84,9 @@ type Options struct {
 
 // Render formats entries for display in a terminal viewport. Meta entries and
 // harness preambles are dropped; tool uses render as one-line summaries and
-// tool results as dimmed (or highlighted, on error) excerpts.
+// tool results as dimmed (or highlighted, on error) excerpts. A code-mode
+// script error renders under the REPL call that ran the script (see
+// [FoldScriptErrors]).
 func Render(entries []ccmodel.Entry, opts Options) string {
 	st := opts.Style
 	if st.User == "" {
@@ -95,6 +97,7 @@ func Render(entries []ccmodel.Entry, opts Options) string {
 		st.ResultRows, st.ResultTail = 0, 0
 		st.Explore = false
 	}
+	entries = FoldScriptErrors(entries)
 	var b strings.Builder
 	hidden := make(map[string]bool) // tool_use IDs whose results are folded away
 	inExplore := false
@@ -223,6 +226,12 @@ func Render(entries []ccmodel.Entry, opts Options) string {
 						fmt.Fprintf(&b, "%s%s %s\n\n", prefix, dimStyle.Render(st.Thinking), dimStyle.Render(wrap(txt, opts.Width-2, "  ")))
 					}
 				case "tool_use":
+					if IsScriptError(blk.ID) {
+						// An error FoldScriptErrors could not attribute.
+						leaveExplore()
+						fmt.Fprintf(&b, "%s%s\n", prefix, errStyle.Render(strings.TrimSpace(st.Tool+" REPL script error")))
+						continue
+					}
 					if blk.Name == "AskUserQuestion" || blk.Name == "ask_question" {
 						leaveExplore()
 						renderQuestions(&b, prefix, blk.Input, st, opts.Width)
