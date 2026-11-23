@@ -13,6 +13,7 @@ import (
 
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/ccpaths"
+	"github.com/tmc/cc/internal/transcript"
 )
 
 var (
@@ -264,6 +265,9 @@ func statsForFile(path string) (sessionStats, error) {
 				}
 			}
 			for _, tu := range e.Message.ToolUses() {
+				if transcript.IsScriptError(tu.ID) {
+					continue
+				}
 				s.ToolUses[tu.Name]++
 				s.TotalTool++
 			}

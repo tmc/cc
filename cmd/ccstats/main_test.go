@@ -1167,3 +1167,13 @@ func TestReportUsageMentionsSubcommand(t *testing.T) {
 		}
 	}
 }
+
+func TestStatsForFileSkipsScriptErrorToolUses(t *testing.T) {
+	got, err := statsForFile("../../testdata/repl-error-session.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ToolUses["REPL"] != 2 {
+		t.Fatalf("REPL tool uses = %d, want 2 (script error record must not be counted)", got.ToolUses["REPL"])
+	}
+}
