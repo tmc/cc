@@ -626,6 +626,9 @@ func formatMail(mails []*ccpeer.Mail) string {
 		if m.ClaimedMode != "" {
 			fmt.Fprintf(&sb, "claimed_mode: %q (a claim, not verified)\n", m.ClaimedMode)
 		}
+		if m.Status != "" || m.OrigMsgID != "" {
+			fmt.Fprintf(&sb, "status: %q\nstatus_detail: %q\norig_msg_id: %q\n", m.Status, m.StatusDetail, m.OrigMsgID)
+		}
 		fmt.Fprintf(&sb, "auth_role: %s\nkind: %s\nreceived_at: %s\nbody (%d bytes) follows as a JSON string:\n", role, m.Kind, m.ReceivedAt.Format(time.RFC3339), len(m.Body))
 		body, _ := json.Marshal(m.Body)
 		sb.Write(body)

@@ -90,3 +90,17 @@ func TestMailboxConcurrent(t *testing.T) {
 		}
 	}
 }
+
+func TestMailFromReceipt(t *testing.T) {
+	m := &Message{Role: RolePeer, Frame: &ControlFrame{
+		Action:    ActionPeerMessageStatus,
+		Status:    "delivered",
+		OrigMsgID: "e180473e-b12c-49d5-87fc-2297bf62ee81",
+		MsgID:     "03adc201-3f44-42a9-885d-962c937387bc",
+		From:      "uds:/tmp/cc-socks/1.sock",
+	}}
+	got := MailFromMessage(m)
+	if got.Kind != "control:peer_message_status" || got.Status != "delivered" || got.OrigMsgID != "e180473e-b12c-49d5-87fc-2297bf62ee81" {
+		t.Errorf("MailFromMessage = %+v", got)
+	}
+}

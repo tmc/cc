@@ -37,7 +37,15 @@ type Mail struct {
 	ClaimedFrom string    `json:"claimed_from,omitempty"`
 	ClaimedName string    `json:"claimed_name,omitempty"`
 	ClaimedMode string    `json:"claimed_mode,omitempty"`
-	Body        string    `json:"body,omitempty"`
+
+	// Status, StatusDetail and OrigMsgID are set for a
+	// peer_message_status receipt: the status of the message whose
+	// msg_id is OrigMsgID.
+	Status       string `json:"status,omitempty"`
+	StatusDetail string `json:"status_detail,omitempty"`
+	OrigMsgID    string `json:"orig_msg_id,omitempty"`
+
+	Body string `json:"body,omitempty"`
 }
 
 // MailFromMessage converts a received message to a Mail.
@@ -48,6 +56,7 @@ func MailFromMessage(m *Message) *Mail {
 		mail.Kind, mail.MsgID, mail.ClaimedFrom, mail.Body = "user", f.MsgID, f.From, f.Message.Content
 	case *ControlFrame:
 		mail.Kind, mail.MsgID, mail.ClaimedFrom = "control:"+f.Action, f.MsgID, f.From
+		mail.Status, mail.StatusDetail, mail.OrigMsgID = f.Status, f.StatusDetail, f.OrigMsgID
 	}
 	if e := m.Envelope; e != nil {
 		mail.ClaimedFrom, mail.ClaimedName, mail.ClaimedMode, mail.Body = e.From, e.FromName, e.FromMode, e.Body
