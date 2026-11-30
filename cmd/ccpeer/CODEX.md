@@ -137,3 +137,14 @@ directory, using `-c mcp_servers.ccpeer...` overrides. During the run:
 After Codex exited, the bridge had removed its record, key and empty mailbox.
 Without `default_tools_approval_mode = "approve"`, Codex blocked every ccpeer
 call under `approval_policy="never"`.
+
+### Sending to a live Claude Code session
+
+On 2026-11-30, one `ccpeer mcp -live` run sent a single message to a live
+Claude Code 2.1.330 session. The send completed and an authenticated
+`peer_message_status` receipt arrived within a second. The bridge did not yet
+store the receipt's status, so the result is unknown. Four minutes later the
+message had not appeared in the receiving session's turns. It may have been
+held or may still be queued.
+
+**Delivery into a Claude Code conversation is unverified.**

@@ -119,3 +119,9 @@ observed:
 - that it passes `PLUGIN_DATA` to it;
 - that the hook process descends from the same agy process as the MCP server.
   The hook relies on this to find its session's mailbox.
+
+**Delivery to Claude Code is unverified.** On 2026-11-30, one message was sent
+from the bridge (run as `-kind codex`) to a live Claude Code 2.1.330 session.
+Claude Code returned a `peer_message_status` receipt, but four minutes later the
+message had not appeared in the receiving session. It may have been held or may
+still be queued. See CODEX.md.
