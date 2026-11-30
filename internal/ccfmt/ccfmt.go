@@ -108,6 +108,13 @@ func (f *Formatter) Format(w io.Writer, args []string) error {
 		return f.writeText(w, source, entries)
 	case "transcript":
 		return f.writeTranscript(w, source, entries)
+	case "turns":
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return enc.Encode(transcript.Turns(entries, transcript.TurnsOptions{
+			Style:       transcript.StyleFor(cc.Harness(source)),
+			OutputLines: 40,
+		}))
 	case "markdown", "md":
 		return f.writeMarkdown(w, source, entries)
 	case "json":

@@ -11,7 +11,7 @@ import (
 
 func main() {
 	opts := ccfmt.Default()
-	flag.StringVar(&opts.Format, "format", opts.Format, "Output format: transcript, text, markdown, json, jsonl")
+	flag.StringVar(&opts.Format, "format", opts.Format, "Output format: transcript, text, markdown, json, jsonl, turns")
 	flag.IntVar(&opts.Width, "width", opts.Width, "Wrap width for -format transcript (0 uses $COLUMNS, else 100)")
 	flag.StringVar(&opts.Title, "title", opts.Title, "Optional document title")
 	flag.BoolVar(&opts.Meta, "meta", opts.Meta, "Include session metadata and injected preamble messages")

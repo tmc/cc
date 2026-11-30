@@ -25,7 +25,7 @@
 // # Flags
 //
 //	-format FMT    Write this ccfmt format (text, transcript, markdown/md,
-//	               json, jsonl) instead of opening the TUI.
+//	               json, jsonl, turns) instead of opening the TUI.
 //	-follow        Tail the session file for new entries (TUI only).
 //	-tui           Use the built-in viewport instead of the pager.
 //	-timestamps    Start with per-entry timestamps shown.

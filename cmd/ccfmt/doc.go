@@ -17,9 +17,13 @@
 // # Flags
 //
 //	-format FMT          Output format: transcript (default), text (raw), markdown/md,
-//	                     json, jsonl. The transcript format reproduces the
+//	                     json, jsonl, turns. The transcript format reproduces the
 //	                     recording harness's own TUI (glyphs, folded tool
 //	                     results, color) and ignores the document flags below.
+//	                     The turns format is the same view as JSON: one object
+//	                     per prompt with its ordered steps (text, thinking, tool
+//	                     calls with clipped output, ...), for front ends that
+//	                     draw their own transcript.
 //	-width N             Wrap width for -format transcript (0 uses $COLUMNS,
 //	                     else 100).
 //	-title TITLE         Optional document title (markdown only).
