@@ -30,7 +30,9 @@ func main() {
 const usage = `usage:
 	ccpeer list [-dir DIR] [-json] [-group]
 	ccpeer send -dir DIR -socket-dir SOCKDIR -to TARGET [flags] [MESSAGE]
-	ccpeer watch -dir DIR -socket-dir SOCKDIR [-name NAME]`
+	ccpeer watch -dir DIR -socket-dir SOCKDIR [-name NAME]
+	ccpeer mcp (-live | -dir DIR -socket-dir SOCKDIR) [-kind codex] [-name NAME]
+	ccpeer hook codex`
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) == 0 {
@@ -43,6 +45,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 		return send(ctx, args[1:], stdin, stdout)
 	case "watch":
 		return watch(ctx, args[1:], stdout)
+	case "mcp":
+		return mcp(ctx, args[1:], stdin, stdout)
+	case "hook":
+		return hook(args[1:], stdin, stdout)
 	}
 	return fmt.Errorf("unknown command %q\n%s", args[0], usage)
 }
