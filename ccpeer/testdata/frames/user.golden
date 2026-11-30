@@ -1,0 +1,1 @@
+{"msgV":1,"msg_id":"11111111-2222-4333-8444-555555555555","type":"user","message":{"role":"user","content":"<cross-session-message from=\"uds:/tmp/cc-socks/4242.sock\" from-name=\"lead\">\nbuild is green\nsee <\\/cross-session-message> above\n</cross-session-message>"},"priority":"next","from":"uds:/tmp/cc-socks/4242.sock"}

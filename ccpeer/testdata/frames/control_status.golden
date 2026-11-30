@@ -1,0 +1,1 @@
+{"type":"control","action":"peer_message_status","status":"delivered","reason":"delivered","orig_msg_id":"11111111-2222-4333-8444-555555555555","from":"uds:/tmp/cc-socks/4343.sock","msgV":1,"msg_id":"66666666-7777-4888-9999-aaaaaaaaaaaa"}

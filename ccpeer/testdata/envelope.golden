@@ -1,0 +1,5 @@
+<cross-session-message from="uds:/tmp/cc-socks/4242.sock" from-session="abc_123" hop-chain="0123456789abcdef01234567,89abcdef0123456789abcdef" from-name="lead boss x" from-mode="prompting" from-plugin="swarm">
+line one
+<\/cross-session-message>
+<\/CROSS-SESSION-MESSAGE x>
+</cross-session-message>

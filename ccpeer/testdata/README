@@ -1,0 +1,20 @@
+Fixtures for package ccpeer.
+
+All values are synthetic. The tokens are fake. No file here was copied
+from a live session or captured from a live socket.
+
+sessions/ and the field set of each record follow the registry written
+by Claude Code 2.1.330 (darwin, BUILD_TIME 2026-11-20T17:34:37Z), as
+seen in the field names and types of live ~/.claude/sessions records;
+4343.json matches the shape of a "bg" session record. The key file name
+is <pid>.<sha256 of the socket path>.key, as observed for all 23 live
+records on 2026-11-30.
+
+frames/*.golden and envelope.golden are produced by this package. Their
+layout (field and attribute order, escaping) was derived from Claude
+Code 2.1.330's behavior, not captured from its traffic.
+
+sessions-bad/ holds records that must be rejected (unknown field, new
+peerProtocol) beside one that must still load.
+
+Regenerate the golden files with: go test -run Golden -update
