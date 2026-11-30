@@ -97,7 +97,7 @@ func Render(entries []ccmodel.Entry, opts Options) string {
 		st.ResultRows, st.ResultTail = 0, 0
 		st.Explore = false
 	}
-	entries = FoldScriptErrors(entries)
+	entries = FoldScriptErrors(placeRequestPrompts(entries))
 	var b strings.Builder
 	hidden := make(map[string]bool) // tool_use IDs whose results are folded away
 	inExplore := false

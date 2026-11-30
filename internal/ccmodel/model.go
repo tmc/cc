@@ -62,6 +62,12 @@ type Entry struct {
 	RateLimits              *RateLimits     `json:"rateLimits,omitempty"`
 	Usage                   *Usage          `json:"usage,omitempty"`
 
+	// Request records. An api-request-blob entry stores one message sent to
+	// the API under its content Hash; an api-request entry lists, in Tail,
+	// the hashes of the messages it appended to the conversation.
+	Hash string   `json:"hash,omitempty"`
+	Tail []string `json:"tail,omitempty"`
+
 	// TurnModel is the model a harness announces for a whole turn rather than
 	// per message (a Codex turn_context line). Readers stamp it onto the
 	// assistant messages of that turn, which is where callers should read it;
