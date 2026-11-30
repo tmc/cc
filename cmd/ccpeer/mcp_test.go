@@ -233,6 +233,8 @@ func TestHook(t *testing.T) {
 		{"codex", `{"hook_event_name":"Stop","stop_hook_active":false}`, `{"decision":"block","reason":"` + nudgeText + `"}`},
 		{"codex", `{"hook_event_name":"Stop","stop_hook_active":true}`, `{}`},
 		{"codex", `{"hook_event_name":"PreToolUse"}`, `{}`},
+		{"agy", `{"hookEventName":"PreInvocation"}`, `{"injectSteps":[{"systemMessage":{"systemMessage":"` + nudgeText + `"}}]}`},
+		{"agy", `{"hookEventName":"Stop"}`, `{}`},
 	}
 	for _, tt := range tests {
 		got := runHook(tt.kind, tt.in)
@@ -279,5 +281,26 @@ func TestMCPCodexNudge(t *testing.T) {
 	want := "queue\n--thread\n01a22bec-0000-7000-8000-000000000001\n--message\n" + nudgeText + "\n"
 	if string(got) != want {
 		t.Errorf("codex invoked with:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestMCPAgyKind(t *testing.T) {
+	sandboxEnv(t)
+	dir := t.TempDir()
+	plugin := t.TempDir()
+	t.Setenv("CCPEER_MAILBOX_ROOT", "")
+	t.Setenv("PLUGIN_DATA", plugin)
+	c := startMCP(t, "-dir", dir, "-socket-dir", shortDir(t), "-kind", "agy")
+	c.call("initialize", map[string]any{"protocolVersion": "2025-06-18"})
+	recs, _ := ccpeer.ReadDir(dir)
+	if len(recs) != 1 || recs[0].Kind != "agy" || !strings.HasPrefix(recs[0].Name, "agy-") {
+		t.Fatalf("registry = %+v", recs)
+	}
+	if _, err := os.Stat(filepath.Join(plugin, "mailboxes", fmt.Sprint(recs[0].PID), "owner.json")); err != nil {
+		t.Errorf("agy mailbox not under PLUGIN_DATA: %v", err)
+	}
+	err := run(t.Context(), []string{"mcp", "-dir", t.TempDir(), "-socket-dir", shortDir(t), "-kind", "agy", "-codex-nudge"}, strings.NewReader(""), io.Discard)
+	if err == nil {
+		t.Error("-kind agy -codex-nudge accepted")
 	}
 }

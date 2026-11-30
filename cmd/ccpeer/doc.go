@@ -6,8 +6,8 @@
 //	ccpeer list [-dir DIR] [-json] [-group]
 //	ccpeer send -dir DIR -socket-dir SOCKDIR -to TARGET [flags] [MESSAGE]
 //	ccpeer watch -dir DIR -socket-dir SOCKDIR [-name NAME] [-n N]
-//	ccpeer mcp (-live | -dir DIR -socket-dir SOCKDIR) [-kind codex] [-name NAME] [-codex-nudge]
-//	ccpeer hook codex
+//	ccpeer mcp (-live | -dir DIR -socket-dir SOCKDIR) [-kind codex|agy] [-name NAME] [-codex-nudge]
+//	ccpeer hook codex|agy
 //
 // List reads the session registry (default ~/.claude/sessions, or
 // CC_SESSIONS_DIR) without changing it, and reports whether each
@@ -34,7 +34,7 @@
 // own, so that an agent such as Codex can list sessions, send messages,
 // and read its inbox. Received messages are kept in an on-disk mailbox and
 // shown to the agent as untrusted peer input. Without -live it refuses the
-// live registry, as send and watch do. See CODEX.md.
+// live registry, as send and watch do. See CODEX.md and AGY.md.
 //
 // Hook is an agent lifecycle hook. It prints a fixed reminder to call
 // check_inbox when a bridge started by the same agent process has unread

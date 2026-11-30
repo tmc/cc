@@ -25,8 +25,8 @@ func hook(args []string, stdin io.Reader, stdout io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 || fs.Arg(0) != "codex" {
-		return errors.New("usage: ccpeer hook [-mailbox-root DIR] codex")
+	if fs.NArg() != 1 || (fs.Arg(0) != "codex" && fs.Arg(0) != "agy") {
+		return errors.New("usage: ccpeer hook [-mailbox-root DIR] codex|agy")
 	}
 	root, err := mailboxRootDir(*mailboxRoot)
 	if err != nil {
@@ -38,7 +38,12 @@ func hook(args []string, stdin io.Reader, stdout io.Writer) error {
 	unread := unreadForAncestors(root, ancestors(os.Getpid()))
 	out := map[string]any{}
 	if unread > 0 {
-		out = codexHookOutput(in)
+		switch fs.Arg(0) {
+		case "codex":
+			out = codexHookOutput(in)
+		case "agy":
+			out = agyHookOutput(in)
+		}
 	}
 	enc := json.NewEncoder(stdout)
 	enc.SetEscapeHTML(false)
@@ -58,6 +63,18 @@ func codexHookOutput(in map[string]any) map[string]any {
 		return map[string]any{"decision": "block", "reason": nudgeText}
 	}
 	return map[string]any{}
+}
+
+// agyHookOutput answers Antigravity's PreInvocation event only. It never
+// asks agy to continue or loop.
+func agyHookOutput(in map[string]any) map[string]any {
+	event, _ := in["hookEventName"].(string)
+	if event != "PreInvocation" {
+		return map[string]any{}
+	}
+	return map[string]any{"injectSteps": []any{
+		map[string]any{"systemMessage": map[string]any{"systemMessage": nudgeText}},
+	}}
 }
 
 // ancestors returns pid and its ancestors, nearest first.

@@ -176,14 +176,17 @@ func mcp(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 	sockDir := fs.String("socket-dir", "", "directory to bind the inbox socket in (with -live, default: Claude Code's socket dir)")
 	live := fs.Bool("live", false, "join the live Claude Code registry and allow sending to live sessions")
 	name := fs.String("name", "", "session name to register (default: kind-pid)")
-	kind := fs.String("kind", "codex", "kind of agent hosting the bridge: codex")
-	mailboxRoot := fs.String("mailbox-root", "", "directory holding per-bridge mailboxes (default: $CCPEER_MAILBOX_ROOT or the user cache dir)")
+	kind := fs.String("kind", "codex", "kind of agent hosting the bridge: codex or agy")
+	mailboxRoot := fs.String("mailbox-root", "", "directory holding per-bridge mailboxes (default: $CCPEER_MAILBOX_ROOT, $PLUGIN_DATA/mailboxes, or the user cache dir)")
 	codexNudge := fs.Bool("codex-nudge", false, "after a delivery, run `codex queue` with a fixed prompt for the calling Codex thread")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *kind != "codex" {
+	if *kind != "codex" && *kind != "agy" {
 		return fmt.Errorf("mcp: unknown -kind %q", *kind)
+	}
+	if *codexNudge && *kind != "codex" {
+		return errors.New("mcp: -codex-nudge needs -kind codex")
 	}
 	if *live {
 		if *dir != "" {
@@ -242,6 +245,11 @@ func mailboxRootDir(flagValue string) (string, error) {
 	}
 	if v := os.Getenv("CCPEER_MAILBOX_ROOT"); v != "" {
 		return v, nil
+	}
+	// Antigravity gives a plugin's MCP servers and hooks the same
+	// PLUGIN_DATA directory.
+	if v := os.Getenv("PLUGIN_DATA"); v != "" {
+		return filepath.Join(v, "mailboxes"), nil
 	}
 	c, err := os.UserCacheDir()
 	if err != nil {

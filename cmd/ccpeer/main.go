@@ -31,8 +31,8 @@ const usage = `usage:
 	ccpeer list [-dir DIR] [-json] [-group]
 	ccpeer send -dir DIR -socket-dir SOCKDIR -to TARGET [flags] [MESSAGE]
 	ccpeer watch -dir DIR -socket-dir SOCKDIR [-name NAME]
-	ccpeer mcp (-live | -dir DIR -socket-dir SOCKDIR) [-kind codex] [-name NAME]
-	ccpeer hook codex`
+	ccpeer mcp (-live | -dir DIR -socket-dir SOCKDIR) [-kind codex|agy] [-name NAME]
+	ccpeer hook codex|agy`
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) == 0 {
