@@ -1,0 +1,35 @@
+{
+  "sessionId": "gemini-sample",
+  "startTime": "2026-01-02T11:00:00Z",
+  "messages": [
+    {
+      "id": "g-user",
+      "timestamp": "2026-01-02T11:00:01Z",
+      "type": "user",
+      "content": [{"text": "Read the sample color."}]
+    },
+    {
+      "id": "g-read",
+      "timestamp": "2026-01-02T11:00:02Z",
+      "type": "gemini",
+      "model": "gemini-2.5-pro",
+      "thoughts": [{"subject": "Read", "description": "Look up the color."}],
+      "toolCalls": [{
+        "id": "read-color",
+        "name": "read_file",
+        "args": {"file_path": "color.txt"},
+        "result": [{"functionResponse": {"response": {"output": "blue"}}}],
+        "status": "success"
+      }],
+      "tokens": {"input": 60, "cached": 32, "output": 7, "thoughts": 2}
+    },
+    {
+      "id": "g-finish",
+      "timestamp": "2026-01-02T11:00:03Z",
+      "type": "gemini",
+      "model": "gemini-2.5-pro",
+      "content": "Blue.",
+      "tokens": {"input": 69, "cached": 44, "output": 4, "thoughts": 0}
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{"hash":"aae196bed78f831ac3ecf42f37a2b205f350f649d76fa8be1d0530ed27280700","role":"user","type":"message","content":{"content":"Ask the helper to count."}}
+{"hash":"d78ce8c420b33555baca70dc68c2fd0a7738ce4a80df778992b03b4e252b08f1","role":"assistant","type":"tool_call","content":{"id":"tool-task","input":{"description":"Count","prompt":"Count to two.","subagent_type":"counter"},"name":"Task","type":"tool_use"}}
+{"hash":"b4ad591e0dd68380c84082d9d6e655b494f3b8790d8e31bbec3968c461d79c03","role":"assistant","type":"message","content":{"content":[{"item":"d78ce8c420b33555baca70dc68c2fd0a7738ce4a80df778992b03b4e252b08f1"}]}}
+{"hash":"0bd3f0164bbf641a42ef068128c63433cc8e5a6529757dc7daa84b4259e6142e","role":"user","type":"tool_result","content":{"content":"Two.","tool_use_id":"tool-task","type":"tool_result"}}
+{"hash":"8047690b5c7c145cfa9a326f8ab59edf5aeb8679001bf66fafa8710c8d8fa1d9","role":"user","type":"message","content":{"content":[{"item":"0bd3f0164bbf641a42ef068128c63433cc8e5a6529757dc7daa84b4259e6142e"}]}}
+{"hash":"6907c06e3f9fadbdc8a8aec3ede9565f8488e8cf4e53f90018f12c401e4706d3","role":"assistant","type":"message","content":{"content":[{"value":{"text":"The helper counted two.","type":"text"}}]}}
+{"hash":"8d252cb1136d81879b6a5803f2e81683363d82d03e48e20778a955b34004822a","role":"user","type":"message","content":{"content":"Count to two."}}
+{"hash":"e11a3f9c61e78d5ed7db4a4d29d94cd55f3463fcfc80ee51a08b73e357163f54","role":"assistant","type":"message","content":{"content":[{"value":{"text":"Two.","type":"text"}}]}}

@@ -1,0 +1,99 @@
+[
+  [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "private amber"
+        }
+      ]
+    }
+  ],
+  [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "private amber"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "lookup-1",
+          "name": "Lookup",
+          "input": {
+            "id": 9007199254740993,
+            "key": "private token"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "lookup-1",
+          "content": [
+            {
+              "type": "text",
+              "text": "private result"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "private amber"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": "private echo"
+    },
+    {
+      "role": "user",
+      "content": "private echo"
+    },
+    {
+      "role": "assistant",
+      "content": "private echo"
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "private edited",
+          "cache_control": {
+            "type": "ephemeral"
+          }
+        }
+      ]
+    }
+  ],
+  [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "private summary"
+        }
+      ]
+    }
+  ]
+]

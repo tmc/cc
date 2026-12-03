@@ -1,0 +1,5 @@
+{"timestamp":"2026-01-02T10:00:00Z","type":"session_meta","payload":{"id":"codex-sample","cli_version":"0.1","source":"cli","originator":"codex_cli_rs"}}
+{"timestamp":"2026-01-02T10:00:01Z","type":"turn_context","payload":{"turn_id":"turn-a","model":"gpt-5"}}
+{"timestamp":"2026-01-02T10:00:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Name a primary color."}]}}
+{"timestamp":"2026-01-02T10:00:03Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Blue."}]}}
+{"timestamp":"2026-01-02T10:00:04Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":51,"cached_input_tokens":27,"cache_write_input_tokens":12,"output_tokens":7,"reasoning_output_tokens":2,"total_tokens":58},"total_token_usage":{"input_tokens":51,"cached_input_tokens":27,"cache_write_input_tokens":12,"output_tokens":7,"reasoning_output_tokens":2,"total_tokens":58}}}}
