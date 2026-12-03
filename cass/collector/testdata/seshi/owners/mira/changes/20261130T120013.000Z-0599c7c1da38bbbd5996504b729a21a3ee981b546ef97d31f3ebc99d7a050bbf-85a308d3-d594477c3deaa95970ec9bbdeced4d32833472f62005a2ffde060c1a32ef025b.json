@@ -1,0 +1,20 @@
+{
+  "schema": "seshi/change/1",
+  "kind": "published",
+  "at": "2026-11-30T12:00:13.000Z",
+  "owner": "mira",
+  "archive_id": "0599c7c1da38bbbd5996504b729a21a3ee981b546ef97d31f3ebc99d7a050bbf",
+  "session_id": "garden-notes",
+  "format": "codex",
+  "content_hash": "d594477c3deaa95970ec9bbdeced4d32833472f62005a2ffde060c1a32ef025b",
+  "writer": {
+    "kind": "device",
+    "principal": "mira",
+    "source_id": "upload"
+  },
+  "owner_basis": "verified",
+  "continuation": {
+    "from_record": 4,
+    "prefix_sha256": "88ace15109b14e70909390c98e0c3940f1bc6328f02b275896016b6b9bbd7cc2"
+  }
+}

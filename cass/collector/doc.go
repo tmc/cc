@@ -13,6 +13,7 @@
 //   - [OpenCode]: ~/.local/share/opencode/storage session data
 //   - [Antigravity]: ~/.gemini/antigravity/ session data
 //   - [Pi]: ~/.pi/agent/sessions/ JSONL session files
+//   - [Seshi]: normalized sessions in a local seshi store
 //
 // # Derived-data helpers
 //

@@ -50,6 +50,11 @@
 //	cass index
 //	cass index ~/.codex/sessions/2026/05/03/session.jsonl
 //
+// Index a local seshi store by path. Set SESHI_STORE__URL to its file:// URL
+// to include it in automatic detection.
+//
+//	cass index /path/to/seshi-store
+//
 // Search the index, optionally filtered by workspace or git worktree:
 //
 //	cass search "retry policy"

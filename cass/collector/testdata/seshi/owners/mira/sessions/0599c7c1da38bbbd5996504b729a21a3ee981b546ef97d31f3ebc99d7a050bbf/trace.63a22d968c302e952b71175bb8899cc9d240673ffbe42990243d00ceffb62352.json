@@ -1,0 +1,19 @@
+{
+  "schema": "seshi/trace/1",
+  "content_hash": "63a22d968c302e952b71175bb8899cc9d240673ffbe42990243d00ceffb62352",
+  "source": "codex", "format": "codex", "session_id": "garden-notes",
+  "project": "indigo", "branch": "labels",
+  "started_at": "2026-11-30T12:00:01.000Z", "ended_at": "2026-11-30T12:00:03.000Z",
+  "records": [
+    {"role": "meta", "source": "codex", "cwd": "/work/indigo", "git_branch": "labels", "model": "sample-model"},
+    {"role": "user", "content": "Find the heliotrope sample", "timestamp": "2026-11-30T12:00:01.000Z"},
+    {"role": "assistant", "content": null, "tool_calls": [{"id": "lookup-1", "name": "Lookup", "args": "{\"label\":\"blue\"}"}], "timestamp": "2026-11-30T12:00:02.000Z"},
+    {"role": "tool", "tool_call_id": "lookup-1", "content": "Drawer seven", "ok": true, "timestamp": "2026-11-30T12:00:03.000Z"}
+  ],
+  "events": [
+    {"index": 0, "role": "user", "text": "Find the heliotrope sample", "timestamp": "2026-11-30T12:00:01.000Z"},
+    {"index": 1, "role": "tool_call", "text": "Lookup {\"label\":\"blue\"}", "timestamp": "2026-11-30T12:00:02.000Z", "tool_name": "Lookup", "tool_call_id": "lookup-1"},
+    {"index": 2, "role": "tool_result", "text": "Drawer seven", "timestamp": "2026-11-30T12:00:03.000Z", "tool_name": "Lookup", "tool_call_id": "lookup-1", "ok": true}
+  ],
+  "metadata": {"cwd": "/work/indigo", "git_branch": "labels", "model": "sample-model"}
+}

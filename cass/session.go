@@ -75,6 +75,11 @@ type ScanConfig struct {
 	Since   time.Time // Only include sessions modified after this time.
 	Project string    // Filter to a specific project substring.
 
+	// DeleteSession, when set, removes a previously indexed session when its
+	// source explicitly retracts it. A missing or unreadable file is never a
+	// retraction. The collector supplies the same ID and source path it indexed.
+	DeleteSession func(id, sourcePath string) error
+
 	// Parse, when non-nil, reads a session or subagent JSONL file in place of
 	// cc.ReadFile. It lets a long-lived server inject an incremental,
 	// cache-backed reader (skip-if-unchanged, tail-if-grown) while one-shot

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -1389,7 +1390,11 @@ func TestResolveLabelsManyPrefixes(t *testing.T) {
 // indexing wrongly emitted as standalone sessions) while leaving real sessions
 // and their FTS rows intact.
 func TestPurgeSubagentSessions(t *testing.T) {
-	s := newTestStore(t)
+	path := filepath.Join(t.TempDir(), "index.db")
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 
 	sessions := []cass.Session{
@@ -1402,25 +1407,24 @@ func TestPurgeSubagentSessions(t *testing.T) {
 		{ID: "subagent1", Agent: "claude-code", Title: "leaked plain subagent",
 			SourcePath: "/u/.claude/projects/-w/real1/subagents/agent-b.jsonl",
 			Messages:   []cass.Message{{Role: "user", Content: "subagent transcript text"}}},
+		{ID: "archive1", Agent: "seshi", Title: "archived work",
+			SourcePath: "/store/owners/subagents/sessions/archive1/metadata.json"},
 	}
 	if err := s.BatchIndex(ctx, sessions); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := s.purgeSubagentSessions(ctx); err != nil {
-		t.Fatalf("purgeSubagentSessions: %v", err)
+	s, err = New(path) // Reopening the index purges old subagent transcripts.
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// Only the real session remains.
-	var n int
-	s.db.QueryRowContext(ctx, `SELECT count(*) FROM sessions`).Scan(&n)
-	if n != 1 {
-		t.Fatalf("sessions after purge = %d, want 1", n)
-	}
-	var leaked int
-	s.db.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE source_path LIKE '%/subagents/%'`).Scan(&leaked)
-	if leaked != 0 {
-		t.Fatalf("subagent rows after purge = %d, want 0", leaked)
+	defer s.Close()
+	if n, err := s.SessionCount(ctx); err != nil || n != 2 {
+		t.Fatalf("sessions after purge = %d, %v; want 2, nil", n, err)
 	}
 	// FTS row for the purged content is gone; the real one is searchable.
 	res, err := s.Search(ctx, cass.SearchRequest{Query: "transcript", Limit: 10})
@@ -1436,6 +1440,13 @@ func TestPurgeSubagentSessions(t *testing.T) {
 	}
 	if len(res.Hits) != 1 || res.Hits[0].SessionID != "real1" {
 		t.Errorf("real session not searchable after purge: %+v", res.Hits)
+	}
+	res, err = s.Search(ctx, cass.SearchRequest{Query: "archived", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Hits) != 1 || res.Hits[0].SessionID != "archive1" {
+		t.Errorf("archived session not searchable after reopen: %+v", res.Hits)
 	}
 
 	// Idempotent: a second purge is a no-op.

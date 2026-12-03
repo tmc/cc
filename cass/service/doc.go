@@ -13,7 +13,7 @@
 //     ~/.cache/cass/index.db. Parent directories are created on New.
 //   - Collectors: collector set to use. If nil, a default set covering
 //     Claude Code, Gemini CLI, Codex, opencode, OpenClaw, Antigravity, Cursor,
-//     and pi is installed.
+//     pi, and local seshi stores is installed.
 //   - Logger: slog logger used for non-fatal warnings. Defaults to
 //     [slog.Default].
 //

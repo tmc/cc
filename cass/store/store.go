@@ -115,14 +115,11 @@ func New(dbPath string, opts ...Option) (*DB, error) {
 	return s, nil
 }
 
-// purgeSubagentSessions deletes any session rows whose source_path lies under a
-// "subagents" segment — transcripts that should never have been top-level
-// sessions. It routes through Delete so the tx cascade (subagent_runs,
-// workflows) and the FTS delete trigger stay consistent. Idempotent: once the
-// collector stops emitting these, subsequent runs find nothing.
+// purgeSubagentSessions deletes old Claude Code JSONL sessions indexed under a
+// subagents directory. Delete also removes their child rows and FTS postings.
 func (s *DB) purgeSubagentSessions(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id FROM sessions WHERE source_path LIKE '%/subagents/%'`)
+		`SELECT id FROM sessions WHERE agent = 'claude-code' AND source_path LIKE '%/subagents/%.jsonl'`)
 	if err != nil {
 		return err
 	}
@@ -483,6 +480,12 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 	}
 	defer tx.Rollback()
 
+	// REPLACE deletes the old row. Its delete trigger must remove the old
+	// FTS postings before another session can reuse that rowid. The pragma
+	// is per connection, so set it on the transaction that does the writes.
+	if _, err := tx.ExecContext(ctx, "PRAGMA recursive_triggers=ON"); err != nil {
+		return fmt.Errorf("enable recursive triggers: %w", err)
+	}
 	sessStmt, err := tx.PrepareContext(ctx, `
 		INSERT OR REPLACE INTO sessions (id, agent, title, workspace, source_path, started_at, ended_at, content, indexed_at,
 			tool_calls, input_tokens, output_tokens, files_read, files_written, files_edited, lines_written,
@@ -1334,6 +1337,38 @@ func (s *DB) Delete(ctx context.Context, filter cass.DeleteFilter) error {
 	}
 	defer tx.Rollback()
 
+	if err := deleteSessions(ctx, tx, filter); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// DeleteSource removes a session only if the indexed row matches the
+// retracting source. A session from another collector or store is left alone.
+func (s *DB) DeleteSource(ctx context.Context, agent, id, sourcePath string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	var found bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM sessions WHERE agent = ? AND id = ? AND source_path = ?
+	)`, agent, id, sourcePath).Scan(&found)
+	if err != nil {
+		return fmt.Errorf("find retracted session: %w", err)
+	}
+	if !found {
+		return nil
+	}
+	if err := deleteSessions(ctx, tx, cass.DeleteFilter{IDs: []string{id}}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func deleteSessions(ctx context.Context, tx *sql.Tx, filter cass.DeleteFilter) error {
 	// The rollup covers whatever usage_events holds, so the hours the deleted
 	// rows touched are recomputed from what survives.
 	usageHours := make(map[int64]bool)
@@ -1408,10 +1443,7 @@ func (s *DB) Delete(ctx context.Context, filter cass.DeleteFilter) error {
 		}
 	}
 
-	if err := recomputeUsageHours(ctx, tx, usageHours); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return recomputeUsageHours(ctx, tx, usageHours)
 }
 
 // agentFilter returns a SQL WHERE clause for matching agent names.

@@ -1,0 +1,15 @@
+{
+  "schema": "seshi/trace/1",
+  "content_hash": "d594477c3deaa95970ec9bbdeced4d32833472f62005a2ffde060c1a32ef025b",
+  "source": "codex", "format": "codex", "session_id": "garden-notes",
+  "project": "indigo", "branch": "labels",
+  "started_at": "2026-11-30T12:00:12.000Z", "ended_at": "2026-11-30T12:00:12.000Z",
+  "records": [
+    {"role": "meta", "source": "codex", "cwd": "/work/indigo", "git_branch": "labels", "model": "sample-model"},
+    {"role": "assistant", "content": "The crocus label is ready.", "timestamp": "2026-11-30T12:00:12.000Z"}
+  ],
+  "events": [
+    {"index": 0, "role": "assistant", "text": "The crocus label is ready.", "timestamp": "2026-11-30T12:00:12.000Z"}
+  ],
+  "metadata": {"cwd": "/work/indigo", "git_branch": "labels", "model": "sample-model", "continuation": {"from_record": 4, "prefix_sha256": "88ace15109b14e70909390c98e0c3940f1bc6328f02b275896016b6b9bbd7cc2"}}
+}

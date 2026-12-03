@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -121,6 +122,7 @@ func defaultCollectors() []cass.Collector {
 		&collector.Antigravity{},
 		&collector.Cursor{},
 		&collector.Pi{},
+		&collector.Seshi{},
 	}
 }
 
@@ -182,7 +184,7 @@ func (s *Service) Index(ctx context.Context, force bool, extraPaths ...string) (
 	// Attribution forks git and is guarded by its own lock, so it runs
 	// before walk takes the write lock: one collector's git work overlaps
 	// another's writes.
-	total, err := s.walk(ctx, since, extraPaths, attr.attribute, func(batch []cass.Session) (int, error) {
+	total, err := s.walk(ctx, since, extraPaths, true, attr.attribute, func(batch []cass.Session) (int, error) {
 		return len(batch), s.indexBatch(ctx, attr, batch)
 	})
 	if err != nil {
@@ -204,7 +206,7 @@ func (s *Service) Index(ctx context.Context, force bool, extraPaths ...string) (
 // a full rebuild. It returns the number of sessions updated.
 func (s *Service) RefreshSkills(ctx context.Context) (int, error) {
 	start := time.Now()
-	total, err := s.walk(ctx, time.Time{}, nil, nil, func(batch []cass.Session) (int, error) {
+	total, err := s.walk(ctx, time.Time{}, nil, false, nil, func(batch []cass.Session) (int, error) {
 		return s.store.ReplaceSessionSkills(ctx, batch)
 	})
 	if err != nil {
@@ -218,11 +220,12 @@ func (s *Service) RefreshSkills(ctx context.Context) (int, error) {
 
 // walk scans every detected collector for sessions modified since since
 // (zero means all) and passes them to write in batches, one write at a time.
+// When applyRetractions is set, a source can retract its indexed sessions.
 // prepare, if non-nil, runs on each batch before the write lock is taken.
 // write returns how many sessions it stored; walk returns the sum.
 //
 // walk keeps going after a collector fails and returns the failures joined.
-func (s *Service) walk(ctx context.Context, since time.Time, extraPaths []string, prepare func([]cass.Session), write func([]cass.Session) (int, error)) (int, error) {
+func (s *Service) walk(ctx context.Context, since time.Time, extraPaths []string, applyRetractions bool, prepare func([]cass.Session), write func([]cass.Session) (int, error)) (int, error) {
 	var (
 		total   int
 		errs    []error
@@ -237,6 +240,20 @@ func (s *Service) walk(ctx context.Context, since time.Time, extraPaths []string
 		mu.Unlock()
 	}
 
+	// Only the seshi collector should walk inside a seshi store.
+	var nativeExtras, seshiExtras []string
+	for _, path := range extraPaths {
+		root, err := seshiStoreRoot(ctx, path)
+		switch {
+		case err != nil:
+			fail(err)
+		case root != "":
+			seshiExtras = append(seshiExtras, root)
+		default:
+			nativeExtras = append(nativeExtras, path)
+		}
+	}
+
 	for _, c := range s.collectors {
 		var paths []string
 		det, err := c.Detect(ctx)
@@ -248,9 +265,15 @@ func (s *Service) walk(ctx context.Context, since time.Time, extraPaths []string
 			paths = append(paths, det.Paths...)
 		}
 
-		// Support passing arbitrary extra paths from the CLI to capable collectors.
-		if c.Name() == "claude-code" || c.Name() == "gemini-cli" || c.Name() == "codex" || c.Name() == "opencode" {
-			paths = append(paths, extraPaths...)
+		switch c.Name() {
+		case "claude-code", "gemini-cli", "codex", "opencode":
+			paths = append(paths, nativeExtras...)
+		case "seshi":
+			for _, root := range seshiExtras {
+				if !slices.Contains(paths, root) {
+					paths = append(paths, root)
+				}
+			}
 		}
 
 		if len(paths) == 0 {
@@ -265,10 +288,15 @@ func (s *Service) walk(ctx context.Context, since time.Time, extraPaths []string
 			errCh := make(chan error, 1)
 
 			go func() {
-				errCh <- col.Scan(ctx, cass.ScanConfig{
-					Paths: paths,
-					Since: since,
-				}, ch)
+				cfg := cass.ScanConfig{Paths: paths, Since: since}
+				if applyRetractions {
+					cfg.DeleteSession = func(id, path string) error {
+						writeMu.Lock()
+						defer writeMu.Unlock()
+						return s.store.DeleteSource(ctx, col.Name(), id, path)
+					}
+				}
+				errCh <- col.Scan(ctx, cfg, ch)
 			}()
 
 			flush := func(batch []cass.Session) {
@@ -532,7 +560,17 @@ func (s *Service) IndexRoots(ctx context.Context, paths []string) (int, error) {
 
 	groups := map[string]*pathGroup{}
 	for _, path := range paths {
-		col := collectorForPath(path)
+		root, err := seshiStoreRoot(ctx, path)
+		if err != nil {
+			return 0, err
+		}
+		var col cass.Collector
+		if root != "" {
+			col = &collector.Seshi{}
+			path = root
+		} else {
+			col = collectorForPath(path)
+		}
 		if col.Name() == "claude-code" {
 			if info, err := os.Stat(path); err == nil && !info.IsDir() {
 				path = filepath.Dir(path)
@@ -552,7 +590,7 @@ func (s *Service) IndexRoots(ctx context.Context, paths []string) (int, error) {
 		ch := make(chan cass.Session, 64)
 		errCh := make(chan error, 1)
 		go func(col cass.Collector, paths []string) {
-			errCh <- col.Scan(ctx, cass.ScanConfig{Paths: paths}, ch)
+			errCh <- s.scanIndexPaths(ctx, col, cass.ScanConfig{Paths: paths}, ch)
 		}(g.collector, g.paths)
 
 		var batch []cass.Session
@@ -647,7 +685,7 @@ func (s *Service) IndexPaths(ctx context.Context, filePaths []string) (int, erro
 			// Parse via the incremental cache: skip unchanged files, tail only
 			// the appended bytes of grown ones. Only IndexPaths (the long-lived
 			// server's watcher path) uses the cache; one-shot Index does not.
-			errCh <- col.Scan(ctx, cass.ScanConfig{Paths: paths, Since: since, Parse: s.cache.ParseFile}, ch)
+			errCh <- s.scanIndexPaths(ctx, col, cass.ScanConfig{Paths: paths, Since: since, Parse: s.cache.ParseFile}, ch)
 		}(g.collector, dirList)
 
 		var batch []cass.Session
@@ -668,6 +706,13 @@ func (s *Service) IndexPaths(ctx context.Context, filePaths []string) (int, erro
 	}
 
 	return total, nil
+}
+
+func (s *Service) scanIndexPaths(ctx context.Context, col cass.Collector, cfg cass.ScanConfig, out chan<- cass.Session) error {
+	cfg.DeleteSession = func(id, path string) error {
+		return s.store.DeleteSource(ctx, col.Name(), id, path)
+	}
+	return col.Scan(ctx, cfg, out)
 }
 
 // changedFilesSince returns a modified-since floor for re-indexing: the oldest
@@ -692,6 +737,19 @@ func changedFilesSince(filePaths []string) time.Time {
 		return time.Time{}
 	}
 	return oldest.Add(-5 * time.Second)
+}
+
+// A seshi store can live anywhere. Recognize it by layout and return its
+// canonical path so an explicit root can be matched to a detected one.
+func seshiStoreRoot(ctx context.Context, path string) (string, error) {
+	det, err := (&collector.Seshi{Root: path}).Detect(ctx)
+	if err != nil {
+		return "", fmt.Errorf("check session root %s: %w", path, err)
+	}
+	if !det.Found {
+		return "", nil
+	}
+	return det.Paths[0], nil
 }
 
 func collectorForPath(path string) cass.Collector {
