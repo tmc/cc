@@ -125,6 +125,47 @@ func TestRedactPatterns(t *testing.T) {
 	}
 }
 
+func TestRedactAuthorization(t *testing.T) {
+	tests := []struct {
+		name, input, want string
+	}{
+		{"authorization bearer", "Authorization: Bearer x", "Authorization [REDACTED_TOKEN]"},
+		{"authorization basic", "authorization: basic x", "authorization [REDACTED_TOKEN]"},
+		{"bare bearer", "Bearer x", "Bearer [REDACTED_TOKEN]"},
+		{"bare authorization", "Authorization: x", "Authorization [REDACTED_TOKEN]"},
+		{"json header", `{"Authorization":"Bearer x","next":"unchanged"}`, `{"Authorization":"[REDACTED_TOKEN]","next":"unchanged"}`},
+		{"json digest", `"AUTHORIZATION": "Digest username=\"u\", response=\"secret\""`, `"AUTHORIZATION": "[REDACTED_TOKEN]"`},
+		{"raw digest", "Authorization: Digest username=\"u\", response=\"secret\"\r\nNext: unchanged", "Authorization [REDACTED_TOKEN]\r\nNext: unchanged"},
+		{"shell argument", `curl -H 'Authorization: Token x' 'url'`, `curl -H 'Authorization [REDACTED_TOKEN]' 'url'`},
+		{"double quoted argument", `curl -H "Authorization: Digest username=\"u\", response=\"secret\"" "url"`, `curl -H "Authorization [REDACTED_TOKEN]" "url"`},
+		{"quoted bearer", `Bearer "x" in use`, "Bearer [REDACTED_TOKEN] in use"},
+		{"single quoted bearer", `Bearer 'x' in use`, "Bearer [REDACTED_TOKEN] in use"},
+		{"quoted credential", `Authorization Bearer "x" next`, "Authorization [REDACTED_TOKEN] next"},
+		{"quoted assignment", `Authorization="Bearer x" next=keep`, "Authorization [REDACTED_TOKEN] next=keep"},
+		{"leading space", `curl -H ' Authorization: Bearer x' next`, `curl -H ' Authorization [REDACTED_TOKEN]' next`},
+		{"json header array", `{"Authorization":["Basic abc123secret"],"next":"keep"}`, `{"Authorization":["[REDACTED_TOKEN]"],"next":"keep"}`},
+		{"authorization in prose", "Authorization handling in use", "Authorization [REDACTED_TOKEN] in use"},
+		{"bearer in prose", "Bearer x in use", "Bearer [REDACTED_TOKEN] in use"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, n := RedactString(tt.input)
+			if got != tt.want || n != 1 {
+				t.Errorf("RedactString(%q) = %q, %d; want %q, 1", tt.input, got, n, tt.want)
+			}
+		})
+	}
+}
+
+func TestRedactAuthorizationJSON(t *testing.T) {
+	input := `{"headers":{"aUtHoRiZaTiOn":"basic x","X-Other":"keep"},"more":{"Authorization":["opaque"]}}`
+	want := `{"headers":{"X-Other":"keep","aUtHoRiZaTiOn":"[REDACTED_TOKEN]"},"more":{"Authorization":["[REDACTED_TOKEN]"]}}`
+	got, n := RedactJSON(json.RawMessage(input))
+	if string(got) != want || n != 2 {
+		t.Errorf("RedactJSON(%s) = %s, %d; want %s, 2", input, got, n, want)
+	}
+}
+
 // TestRedactHomePath verifies the absolute home-directory prefix is rewritten
 // to "~" in both Block text and Meta paths. It uses the real os.UserHomeDir so
 // it matches the engine's resolution; it is skipped when home is unavailable.
