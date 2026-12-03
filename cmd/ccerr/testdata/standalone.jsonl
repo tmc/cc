@@ -1,0 +1,3 @@
+{"type":"user","toolUseResult":{"error":"invalid path"}}
+{"type":"user","toolUseResult":"User rejected tool use"}
+{"type":"user","message":{"role":"user","content":"[Request interrupted by user]"}}

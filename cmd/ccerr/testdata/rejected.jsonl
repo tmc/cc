@@ -1,0 +1,2 @@
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"call-2","name":"Write"}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call-2","is_error":true,"content":"The tool use was rejected."},{"type":"text","text":"The tool use was rejected."}]},"toolUseResult":"User rejected tool use"}

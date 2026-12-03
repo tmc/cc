@@ -1,6 +1,6 @@
-// Command ccerr finds errors, failures, and retries in coding-agent sessions.
+// Command ccerr finds errors in coding-agent sessions.
 //
-// It scans session JSONL for tool errors, failed bash commands, API
+// It scans session JSONL for tool errors, failed Bash tool calls, API
 // errors, user rejections, and interruptions, and prints one record per
 // occurrence.
 //
@@ -11,8 +11,8 @@
 // # Flags
 //
 //	-since DUR    Scan sessions modified within the last DUR (e.g. 16h).
-//	-v            Show full error content, not a truncated summary.
-//	-c            Print the count of matches only.
+//	-v            Show message summaries beyond the 120-byte limit of text output.
+//	-c            Print counts by kind and the total.
 //	-format FMT   Output format: text (default) or json.
 //
 // # Examples

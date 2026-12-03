@@ -1,0 +1,2 @@
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"read","name":"Read"},{"type":"tool_use","id":"edit","name":"Edit"}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"read","is_error":true,"content":"path missing"},{"type":"text","text":"[Request interrupted by user]"},{"type":"tool_result","tool_use_id":"edit","content":"updated"}]}}

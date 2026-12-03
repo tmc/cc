@@ -26,7 +26,7 @@
 //	files        → ccfiles     Extract file operations.
 //	diff         → ccdiff      Show file changes from sessions.
 //	time         → cctime      Show event timeline.
-//	err          → ccerr       Find errors and retries.
+//	err          → ccerr       Find errors.
 //	team,    t   → ccteam      Manage agent teams.
 //	spawn,   sp  → ccspawn     Spawn agents in teammate mode.
 //	inbox,   in  → ccinbox     Read and write inbox messages.

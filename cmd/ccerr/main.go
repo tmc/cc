@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/tmc/cc"
@@ -15,8 +16,8 @@ import (
 
 var (
 	sinceFlag   = flag.String("since", "", "Find sessions modified within duration")
-	verboseFlag = flag.Bool("v", false, "Show full error content")
-	countFlag   = flag.Bool("c", false, "Show error count only")
+	verboseFlag = flag.Bool("v", false, "Show message summaries beyond 120 bytes")
+	countFlag   = flag.Bool("c", false, "Show counts by kind and the total")
 	formatFlag  = flag.String("format", "text", "Output format: text, json")
 )
 
@@ -55,21 +56,7 @@ func run() error {
 			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 			continue
 		}
-		var sessionID, ts string
-		for _, e := range entries {
-			if e.SessionID != "" {
-				sessionID = e.SessionID
-			}
-			if !e.Timestamp.IsZero() {
-				ts = e.Timestamp.Local().Format("15:04:05")
-			}
-			found := findErrors(e)
-			for i := range found {
-				found[i].SessionID = sessionID
-				found[i].Time = ts
-			}
-			errs = append(errs, found...)
-		}
+		errs = append(errs, findErrors(entries)...)
 	}
 
 	if *countFlag {
@@ -107,60 +94,124 @@ func run() error {
 	return nil
 }
 
-func findErrors(e cc.Entry) []ErrRecord {
+// findErrors matches tool results to calls in one session file.
+func findErrors(entries []cc.Entry) []ErrRecord {
 	var errs []ErrRecord
+	tools := make(map[string]string)
+	var sessionID, ts string
+	for _, e := range entries {
+		if e.SessionID != "" {
+			sessionID = e.SessionID
+		}
+		if !e.Timestamp.IsZero() {
+			ts = e.Timestamp.Local().Format("15:04:05")
+		}
 
-	// Check for user rejections / interruptions.
-	if e.Type == "user" && e.Message != nil {
-		text := e.Message.TextContent()
-		if strings.Contains(text, "tool use was rejected") {
-			errs = append(errs, ErrRecord{Kind: "user-reject", Message: truncate(text, 200)})
-		}
-		if strings.Contains(text, "Request interrupted") {
-			errs = append(errs, ErrRecord{Kind: "interrupted", Message: truncate(text, 200)})
-		}
-	}
-
-	// Check tool results for errors.
-	if e.ToolUseResult != nil {
-		r := e.ToolUseResult
-		if r.Error != "" {
-			errs = append(errs, ErrRecord{Kind: "tool-error", Message: r.Error})
-		}
-		if r.Stderr != "" && containsError(r.Stderr) {
-			errs = append(errs, ErrRecord{Kind: "bash-fail", Tool: "Bash", Message: truncate(r.Stderr, 200)})
-		}
-	}
-
-	// Check assistant messages for tool_use that get error results back.
-	if e.Type == "user" && e.Message != nil {
-		for _, b := range e.Message.ContentBlocks() {
-			if b.Type == "tool_result" && b.IsError {
-				errs = append(errs, ErrRecord{
-					Kind:    "tool-error",
-					Tool:    b.ToolUseID,
-					Message: truncate(b.Content, 200),
-				})
+		var found []ErrRecord
+		switch e.Type {
+		case "assistant":
+			if e.Message != nil {
+				for _, b := range e.Message.ToolUses() {
+					if b.ID != "" {
+						tools[b.ID] = b.Name
+					}
+				}
 			}
+			if e.IsAPIErrorMessage {
+				msg := e.Content
+				if e.Message != nil {
+					msg = e.Message.TextContent()
+				}
+				found = append(found, ErrRecord{Kind: "api-error", Message: truncate(msg, 200)})
+			}
+		case "user":
+			found = userErrors(e, tools)
 		}
+		for i := range found {
+			found[i].SessionID = sessionID
+			found[i].Time = ts
+		}
+		errs = append(errs, found...)
 	}
-
-	// Check for API errors.
-	if e.Type == "system" && e.Content != "" && containsError(e.Content) {
-		errs = append(errs, ErrRecord{Kind: "api-error", Message: truncate(e.Content, 200)})
-	}
-
 	return errs
 }
 
-func containsError(s string) bool {
-	lower := strings.ToLower(s)
-	return strings.Contains(lower, "error") ||
-		strings.Contains(lower, "fail") ||
-		strings.Contains(lower, "panic") ||
-		strings.Contains(lower, "fatal") ||
-		strings.Contains(lower, "denied") ||
-		strings.Contains(lower, "refused")
+func userErrors(e cc.Entry, tools map[string]string) []ErrRecord {
+	// A user entry may describe the same outcome in toolUseResult and
+	// in the message's tool_result block. Use the detail once.
+	var detail ErrRecord
+	if r := e.ToolUseResult; r != nil {
+		switch {
+		case r.Text == "User rejected tool use":
+			detail = ErrRecord{Kind: "user-reject", Message: r.Text}
+		case r.Error != "":
+			detail = ErrRecord{Kind: "tool-error", Message: r.Error}
+		}
+	}
+
+	var results []cc.ContentBlock
+	var text []string
+	if e.Message != nil {
+		blocks := e.Message.ContentBlocks()
+		if len(blocks) == 0 {
+			text = append(text, e.Message.TextContent())
+		}
+		for _, b := range blocks {
+			switch b.Type {
+			case "tool_result":
+				results = append(results, b)
+			case "text":
+				text = append(text, b.Text)
+			}
+		}
+	}
+	var errs []ErrRecord
+	for _, b := range results {
+		tool := tools[b.ToolUseID]
+		delete(tools, b.ToolUseID)
+		var r ErrRecord
+		if len(results) == 1 {
+			r = detail
+		}
+		if b.IsError {
+			if notice := userNotice(b.Content); notice.Kind != "" {
+				r = notice
+			} else if r.Kind == "" {
+				r = ErrRecord{Kind: "tool-error", Message: truncate(b.Content, 200)}
+			}
+		}
+		if r.Kind != "" {
+			r.Tool = tool
+			if r.Kind == "tool-error" && strings.EqualFold(tool, "Bash") {
+				r.Kind = "bash-fail"
+			}
+			errs = append(errs, r)
+		}
+	}
+	if len(errs) == 0 && detail.Kind != "" {
+		errs = append(errs, detail)
+	}
+
+	// Text alongside a tool result can report a separate interruption or
+	// repeat the rejection already recorded for that tool.
+	toolErrors := errs
+	for _, s := range text {
+		n := userNotice(s)
+		if n.Kind != "" && !slices.ContainsFunc(toolErrors, func(r ErrRecord) bool { return r.Kind == n.Kind }) {
+			errs = append(errs, n)
+		}
+	}
+	return errs
+}
+
+func userNotice(text string) ErrRecord {
+	switch {
+	case strings.Contains(text, "tool use was rejected"), strings.HasPrefix(text, "The user doesn't want to proceed with this tool use"):
+		return ErrRecord{Kind: "user-reject", Message: truncate(text, 200)}
+	case strings.Contains(text, "Request interrupted"):
+		return ErrRecord{Kind: "interrupted", Message: truncate(text, 200)}
+	}
+	return ErrRecord{}
 }
 
 func truncate(s string, n int) string {

@@ -1,0 +1,2 @@
+{"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[{"type":"tool_use","id":"first","name":"Edit"},{"type":"tool_use","id":"second","name":"Read"}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"second","is_error":true,"content":"path missing"},{"type":"tool_result","tool_use_id":"first","is_error":true,"content":"text missing"}]}}

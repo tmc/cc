@@ -103,7 +103,7 @@ the full API.
 |---|---|
 | [`ccdiff`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccdiff) | Show file changes made during coding-agent sessions. |
 | [`ccfiles`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccfiles) | Extract file operations from coding-agent sessions. |
-| [`ccerr`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccerr) | Find errors, failures, and retries in coding-agent sessions. |
+| [`ccerr`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccerr) | Find errors in coding-agent sessions. |
 | [`cctool`](https://pkg.go.dev/github.com/tmc/cc/cmd/cctool) | Extract tool use details from coding-agent sessions. |
 
 ### Authoring and integration
