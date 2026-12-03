@@ -1,0 +1,134 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "fixture"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {
+            "name": "test"
+          },
+          "spans": [
+            {
+              "traceId": "ab000000000000000000000000000098",
+              "spanId": "10000000000000ff",
+              "parentSpanId": "10000000000000ee",
+              "name": "chat example",
+              "kind": 3,
+              "startTimeUnixNano": "1710000000000000001",
+              "endTimeUnixNano": "1710000000000000009",
+              "attributes": [
+                {
+                  "key": "count",
+                  "value": {
+                    "intValue": "9007199254740993"
+                  }
+                },
+                {
+                  "key": "empty",
+                  "value": {
+                    "stringValue": ""
+                  }
+                },
+                {
+                  "key": "octets",
+                  "value": {
+                    "bytesValue": "+/8="
+                  }
+                },
+                {
+                  "key": "gen_ai.input.messages",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "kvlistValue": {
+                            "values": [
+                              {
+                                "key": "role",
+                                "value": {
+                                  "stringValue": "user"
+                                }
+                              },
+                              {
+                                "key": "parts",
+                                "value": {
+                                  "arrayValue": {
+                                    "values": [
+                                      {
+                                        "kvlistValue": {
+                                          "values": [
+                                            {
+                                              "key": "type",
+                                              "value": {
+                                                "stringValue": "text"
+                                              }
+                                            },
+                                            {
+                                              "key": "content",
+                                              "value": {
+                                                "stringValue": "hello"
+                                              }
+                                            }
+                                          ]
+                                        }
+                                      }
+                                    ]
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1710000000000000002",
+                  "name": "test.event",
+                  "attributes": [
+                    {
+                      "key": "flag",
+                      "value": {
+                        "boolValue": false
+                      }
+                    }
+                  ]
+                }
+              ],
+              "links": [
+                {
+                  "traceId": "ab000000000000000000000000000098",
+                  "spanId": "10000000000000ee",
+                  "attributes": [
+                    {
+                      "key": "weight",
+                      "value": {
+                        "doubleValue": 1.5
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {
+                "message": "fixture error",
+                "code": 2
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
