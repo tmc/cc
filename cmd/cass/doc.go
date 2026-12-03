@@ -24,6 +24,9 @@
 //	requests   Show indexed API request breakdown.
 //	web        Start the web UI server.
 //
+// The web server listens on 127.0.0.1:8080 by default.
+// Use cass web -addr :8080 to listen on all interfaces.
+//
 // # Common flags
 //
 //	-db path    Path to the SQLite index (default ~/.cache/cass/index.db).

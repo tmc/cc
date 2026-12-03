@@ -1318,36 +1318,34 @@ func sortByCountDesc(rows []agentTypeCount) {
 	}
 }
 
-func runWeb(ctx context.Context, svc *service.Service, args []string, logger *slog.Logger) error {
+func parseWebFlags(args []string) web.Config {
+	var cfg web.Config
 	fs := flag.NewFlagSet("web", flag.ExitOnError)
-	addr := fs.String("addr", ":8080", "listen address")
-	dev := fs.Bool("dev", false, "serve static files from disk (for development)")
-	verbose := fs.Bool("v", false, "log requests with timing info")
-	pprofFlag := fs.Bool("pprof", false, "expose net/http/pprof under /debug/pprof/")
+	fs.StringVar(&cfg.Addr, "addr", "127.0.0.1:8080", "listen address")
+	fs.BoolVar(&cfg.DevMode, "dev", false, "serve static files from disk (for development)")
+	fs.BoolVar(&cfg.Verbose, "v", false, "log requests with timing info")
+	fs.BoolVar(&cfg.Pprof, "pprof", false, "expose net/http/pprof under /debug/pprof/")
 	fs.Parse(args)
+	return cfg
+}
 
+func runWeb(ctx context.Context, svc *service.Service, args []string, logger *slog.Logger) error {
+	cfg := parseWebFlags(args)
+	cfg.Service = svc
+	cfg.Logger = logger
 	// When verbose, lower the log level so request logs are visible.
-	if *verbose {
-		logger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	if cfg.Verbose {
+		cfg.Logger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	}
-
-	srv := web.New(web.Config{
-		Service: svc,
-		Addr:    *addr,
-		DevMode: *dev,
-		Verbose: *verbose,
-		Pprof:   *pprofFlag,
-		Logger:  logger,
-	})
 
 	// A bare ":port" addr binds all interfaces; show localhost so the printed
 	// URL is clickable. An explicit host:port is already complete.
-	host := *addr
+	host := cfg.Addr
 	if strings.HasPrefix(host, ":") {
 		host = "localhost" + host
 	}
 	fmt.Fprintf(os.Stderr, "cass web → http://%s\n", host)
-	return srv.Start(ctx)
+	return web.New(cfg).Start(ctx)
 }
 
 func runMap(ctx context.Context, svc *service.Service, args []string, jsonOut bool) error {

@@ -373,6 +373,23 @@ func TestIndexUsageMentionsApiRequestDir(t *testing.T) {
 	}
 }
 
+func TestWebListenAddress(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"default", nil, "127.0.0.1:8080"},
+		{"all interfaces", []string{"-addr", ":8080"}, ":8080"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := parseWebFlags(tt.args).Addr; got != tt.want {
+				t.Errorf("listen address = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestRewriteIndexArgsMapsApiRequestDir(t *testing.T) {
 	got := rewriteIndexArgs([]string{"--api-request-dir", "/tmp/reqs", "--api-request-dir=/tmp/reqs2", "--har-dir", "/tmp/old"})
 	want := []string{"--har-dir", "/tmp/reqs", "--har-dir=/tmp/reqs2", "--har-dir", "/tmp/old"}
