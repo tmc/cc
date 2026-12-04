@@ -1,0 +1,52 @@
+{
+  "rejected": false,
+  "content_hash": "2ab607b3446e3e978e6a0e52e126e7e0527467822323a4f53139b4e8fe5884cc",
+  "source": "claude-code",
+  "started_at": "2026-09-02T00:00:10.000Z",
+  "ended_at": "2026-09-02T00:00:17.000Z",
+  "metadata": {},
+  "events": [
+    {
+      "index": 0,
+      "role": "user",
+      "text": "Fix the login redirect loop.",
+      "timestamp": "2026-09-02T00:00:10.000Z"
+    },
+    {
+      "index": 1,
+      "role": "assistant",
+      "text": "The loop is in middleware.ts; fixed.",
+      "timestamp": "2026-09-02T00:00:11.000Z"
+    },
+    {
+      "index": 2,
+      "role": "user",
+      "text": "Thanks. Now add a test.",
+      "timestamp": "2026-09-02T00:00:12.000Z"
+    },
+    {
+      "index": 3,
+      "role": "user",
+      "text": "This session is being continued from a previous conversation. Summary: fixed the login redirect loop in middleware.ts; a test was asked for.",
+      "timestamp": "2026-09-02T00:00:14.000Z"
+    },
+    {
+      "index": 4,
+      "role": "assistant",
+      "text": "Adding middleware.test.ts now.",
+      "timestamp": "2026-09-02T00:00:15.000Z"
+    },
+    {
+      "index": 5,
+      "role": "user",
+      "text": "Run it.",
+      "timestamp": "2026-09-02T00:00:16.000Z"
+    },
+    {
+      "index": 6,
+      "role": "assistant",
+      "text": "The test passes.",
+      "timestamp": "2026-09-02T00:00:17.000Z"
+    }
+  ]
+}

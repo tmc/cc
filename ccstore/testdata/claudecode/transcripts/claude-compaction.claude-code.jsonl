@@ -1,0 +1,8 @@
+{"type":"user","uuid":"u10","timestamp":"2026-09-02T00:00:10.000Z","sessionId":"compacted","message":{"role":"user","content":"Fix the login redirect loop."}}
+{"type":"assistant","uuid":"a11","timestamp":"2026-09-02T00:00:11.000Z","sessionId":"compacted","message":{"role":"assistant","content":[{"type":"text","text":"The loop is in middleware.ts; fixed."}]}}
+{"type":"user","uuid":"u12","timestamp":"2026-09-02T00:00:12.000Z","sessionId":"compacted","isCompactSummary":false,"message":{"role":"user","content":"Thanks. Now add a test."}}
+{"type":"system","subtype":"compact_boundary","uuid":"b13","timestamp":"2026-09-02T00:00:13.000Z","sessionId":"compacted","content":"Conversation compacted","compactMetadata":{"trigger":"manual","preTokens":41000}}
+{"type":"user","uuid":"s14","timestamp":"2026-09-02T00:00:14.000Z","sessionId":"compacted","isCompactSummary":true,"message":{"role":"user","content":"This session is being continued from a previous conversation. Summary: fixed the login redirect loop in middleware.ts; a test was asked for."}}
+{"type":"assistant","uuid":"a15","timestamp":"2026-09-02T00:00:15.000Z","sessionId":"compacted","message":{"role":"assistant","content":[{"type":"text","text":"Adding middleware.test.ts now."}]}}
+{"type":"user","uuid":"u16","timestamp":"2026-09-02T00:00:16.000Z","sessionId":"compacted","message":{"role":"user","content":"Run it."}}
+{"type":"assistant","uuid":"a17","timestamp":"2026-09-02T00:00:17.000Z","sessionId":"compacted","message":{"role":"assistant","content":[{"type":"text","text":"The test passes."}]}}

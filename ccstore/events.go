@@ -109,23 +109,28 @@ type eventRecord struct {
 
 func readRecord(raw json.RawMessage) (eventRecord, error) {
 	var r eventRecord
-	// Seshi removes NUL from all string values before validating or hashing.
-	// Decode the escape first so a literal backslash followed by u0000 survives.
-	if bytes.Contains(raw, []byte(`\u0000`)) {
-		v, err := decodeValue(raw)
-		if err != nil {
-			return r, err
-		}
-		raw, err = json.Marshal(stripNUL(v))
-		if err != nil {
-			return r, err
-		}
+	raw, err := cleanRecord(raw)
+	if err != nil {
+		return r, err
 	}
 	if err := checkRecord(raw); err != nil {
 		return r, err
 	}
-	err := json.Unmarshal(raw, &r)
+	err = json.Unmarshal(raw, &r)
 	return r, err
+}
+
+// cleanRecord removes NUL from string values before storage, validation and
+// hashing. Decode escapes so a literal backslash followed by u0000 survives.
+func cleanRecord(raw json.RawMessage) (json.RawMessage, error) {
+	if !bytes.Contains(raw, []byte(`\u0000`)) {
+		return raw, nil
+	}
+	v, err := decodeValue(raw)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(stripNUL(v))
 }
 
 func stripNUL(v any) any {
