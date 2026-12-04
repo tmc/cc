@@ -19,7 +19,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tmc/cc"
 	"github.com/tmc/cc/cass"
+	"github.com/tmc/cc/ccredact"
+	"github.com/tmc/cc/internal/indexredact"
 )
 
 // Seshi collects sessions from a local seshi store.
@@ -267,6 +270,10 @@ func scanSeshiPointer(ctx context.Context, root *os.Root, name, owner, archive s
 		ID: archive, Agent: "seshi", SourcePath: sourcePath, Branch: p.Branch,
 		Metadata: map[string]any{"owner": owner, "session_id": p.SessionID, "format": p.Format},
 	}
+	tools, err := indexredact.NewTranscript()
+	if err != nil {
+		return err
+	}
 	for _, ref := range p.Traces[start:end] {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -277,6 +284,9 @@ func scanSeshiPointer(ctx context.Context, root *os.Root, name, owner, archive s
 		trace, err := readSeshiTrace(root, path.Dir(name), ref.Hash)
 		if err != nil || cmp.Or(trace.Format, trace.Agent) != p.Format {
 			return nil
+		}
+		if err := trace.redactTools(tools); err != nil {
+			return err
 		}
 		trace.appendTo(&s)
 	}
@@ -317,11 +327,12 @@ type seshiTrace struct {
 		Model     string
 	}
 	Events []struct {
-		Index     int
-		Role      string
-		Text      string
-		Timestamp string
-		ToolName  string `json:"tool_name"`
+		Index      int
+		Role       string
+		Text       string
+		Timestamp  string
+		ToolName   string `json:"tool_name"`
+		ToolCallID string `json:"tool_call_id"`
 	}
 	Calls []seshiLLMCall `json:"llm_calls"`
 }
@@ -367,6 +378,38 @@ func seshiTime(value string) time.Time {
 	return t
 }
 
+// Redact tool calls while their arguments and result IDs are still available.
+// The caller shares the transcript across a session's continuations.
+func (tr *seshiTrace) redactTools(tools *ccredact.Transcript) error {
+	if tools == nil {
+		return nil
+	}
+	for i := range tr.Events {
+		e := &tr.Events[i]
+		switch e.Role {
+		case "tool_call":
+			input := strings.TrimSpace(strings.TrimPrefix(e.Text, e.ToolName))
+			if !json.Valid([]byte(input)) {
+				input = ""
+			}
+			block, err := indexToolBlock(tools, cc.ContentBlock{Type: "tool_use", ID: e.ToolCallID, Name: e.ToolName, Input: json.RawMessage(input)})
+			if err != nil {
+				return err
+			}
+			if len(block.Input) != 0 && string(block.Input) != input {
+				e.Text = block.Name + " " + string(block.Input)
+			}
+		case "tool_result":
+			block, err := indexToolBlock(tools, cc.ContentBlock{Type: "tool_result", ToolUseID: e.ToolCallID, Content: e.Text})
+			if err != nil {
+				return err
+			}
+			e.Text = block.Content
+		}
+	}
+	return nil
+}
+
 func (tr *seshiTrace) appendTo(s *cass.Session) {
 	if tr.Metadata.CWD != "" {
 		s.Workspace = tr.Metadata.CWD
@@ -387,7 +430,7 @@ func (tr *seshiTrace) appendTo(s *cass.Session) {
 		case "user":
 			s.Stats.Turns++
 			if s.Title == "" {
-				s.Title = truncateTitle(cleanGeneratedTitle(e.Text))
+				s.Title = truncateTitle(cleanGeneratedTitle(indexText(e.Text)))
 			}
 		case "tool_call":
 			s.Stats.ToolCalls++

@@ -11,6 +11,7 @@ import (
 	"github.com/tmc/cc/cass"
 	"github.com/tmc/cc/ccpaths"
 	"github.com/tmc/cc/ccusage"
+	"github.com/tmc/cc/internal/indexredact"
 )
 
 // Pi collects sessions from pi (pi-coding-agent) JSONL files.
@@ -129,14 +130,18 @@ func (c *Pi) scanDir(ctx context.Context, root string, config cass.ScanConfig, o
 }
 
 func (c *Pi) parseSession(ctx context.Context, config cass.ScanConfig, path string) (cass.Session, error) {
-	entries, err := readSessionFile(ctx, config, path)
+	rawEntries, err := readSessionFile(ctx, config, path)
 	if err != nil {
 		return cass.Session{}, err
 	}
-	if len(entries) == 0 {
+	if len(rawEntries) == 0 {
 		return cass.Session{}, fmt.Errorf("empty session: %s", path)
 	}
 
+	entries, err := indexredact.Entries(rawEntries)
+	if err != nil {
+		return cass.Session{}, err
+	}
 	sum := cc.Summarize(path, entries)
 
 	var messages []cass.Message
@@ -156,7 +161,7 @@ func (c *Pi) parseSession(ctx context.Context, config cass.ScanConfig, path stri
 		})
 	}
 
-	stats := ExtractStats(entries)
+	stats := ExtractStats(rawEntries)
 	links := ExtractLinks(entries)
 	skills := ExtractSkills(entries, c.Name())
 
@@ -184,8 +189,8 @@ func (c *Pi) parseSession(ctx context.Context, config cass.ScanConfig, path stri
 		Messages:   messages,
 		Skills:     skills,
 		Stats:      stats,
-		Friction:   frictionEvents(c.Name(), entries),
-		Usage:      cass.UsageEvents(ccusage.FromEntries(c.Name(), entries)),
+		Friction:   frictionEvents(c.Name(), rawEntries),
+		Usage:      cass.UsageEvents(ccusage.FromEntries(c.Name(), rawEntries)),
 		Metadata:   meta,
 	}, nil
 }

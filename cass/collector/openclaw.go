@@ -10,7 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tmc/cc"
 	"github.com/tmc/cc/cass"
+	"github.com/tmc/cc/internal/indexredact"
 )
 
 // OpenClaw collects sessions from OpenClaw's JSONL session files.
@@ -143,13 +145,17 @@ type openclawEvent struct {
 }
 
 type openclawMsg struct {
-	Role    string          `json:"role"`
-	Content []openclawBlock `json:"content"`
+	Role       string          `json:"role"`
+	ToolCallID string          `json:"toolCallId"`
+	Content    []openclawBlock `json:"content"`
 }
 
 type openclawBlock struct {
-	Type string `json:"type"`
-	Text string `json:"text,omitempty"`
+	Type      string          `json:"type"`
+	Text      string          `json:"text,omitempty"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
 }
 
 func (c *OpenClaw) parseSession(path, agentID string) (cass.Session, error) {
@@ -168,6 +174,10 @@ func (c *OpenClaw) parseSession(path, agentID string) (cass.Session, error) {
 	h := sha256.Sum256([]byte(path))
 	sess.ID = fmt.Sprintf("oc-%x", h[:8])
 
+	tools, err := indexredact.NewTranscript()
+	if err != nil {
+		return cass.Session{}, err
+	}
 	var model string
 	var lastTime time.Time
 
@@ -209,17 +219,30 @@ func (c *OpenClaw) parseSession(path, agentID string) (cass.Session, error) {
 			}
 			var text strings.Builder
 			for _, block := range ev.Message.Content {
-				if block.Type == "text" {
+				switch block.Type {
+				case "text":
 					text.WriteString(block.Text)
+				case "toolCall", "tool_use":
+					if _, err := indexToolBlock(tools, cc.ContentBlock{Type: "tool_use", ID: block.ID, Name: block.Name, Input: block.Arguments}); err != nil {
+						return cass.Session{}, err
+					}
 				}
 			}
 			if text.Len() == 0 {
 				continue
 			}
+			content := text.String()
+			if ev.Message.Role == "toolResult" {
+				block, err := indexToolBlock(tools, cc.ContentBlock{Type: "tool_result", ToolUseID: ev.Message.ToolCallID, Content: content})
+				if err != nil {
+					return cass.Session{}, err
+				}
+				content = block.Content
+			}
 			sess.Messages = append(sess.Messages, cass.Message{
 				ID:        ev.ID,
 				Role:      ev.Message.Role,
-				Content:   text.String(),
+				Content:   content,
 				CreatedAt: t,
 			})
 		}
@@ -232,7 +255,7 @@ func (c *OpenClaw) parseSession(path, agentID string) (cass.Session, error) {
 	// Build a title from the first user message (truncated).
 	for _, m := range sess.Messages {
 		if m.Role == "user" {
-			title := strings.TrimSpace(m.Content)
+			title := strings.TrimSpace(indexText(m.Content))
 			// Strip system prefix lines (e.g. "System: [...]" or metadata blocks).
 			for _, line := range strings.Split(title, "\n") {
 				line = strings.TrimSpace(line)

@@ -118,7 +118,11 @@ func (c *ClaudeCode) parseSession(ctx context.Context, config cass.ScanConfig, p
 	if err != nil {
 		return cass.Session{}, err
 	}
-	parentEntries, entries := tr.parent, tr.entries
+	entries, err := tr.indexedEntries()
+	if err != nil {
+		return cass.Session{}, err
+	}
+	parentEntries := entries[:len(tr.parent)]
 
 	sum := cc.Summarize(path, entries)
 	if sum.CWD != "" {
@@ -155,7 +159,7 @@ func (c *ClaudeCode) parseSession(ctx context.Context, config cass.ScanConfig, p
 	// Extract inter-session communication links and stats.
 	links := ExtractLinks(entries)
 	artifacts := ExtractArtifacts(entries)
-	stats := ExtractStats(entries)
+	stats := ExtractStats(tr.entries)
 	skills := ExtractSkills(entries, "claude-code")
 	goals := ExtractClaudeGoals(entries)
 	workflows := ExtractWorkflows(path, parentEntries)
@@ -209,7 +213,7 @@ func (c *ClaudeCode) parseSession(ctx context.Context, config cass.ScanConfig, p
 		Goals:        goals,
 		Stats:        stats,
 		Friction:     tr.friction,
-		Usage:        cass.UsageEvents(ccusage.FromEntries(c.Name(), entries)),
+		Usage:        cass.UsageEvents(ccusage.FromEntries(c.Name(), tr.entries)),
 		Metadata:     meta,
 		Workflows:    workflows,
 		Artifacts:    artifacts,
@@ -357,6 +361,9 @@ func compactTitleText(text string) string {
 }
 
 func truncateTitle(title string) string {
+	if len(title) > 80 {
+		title = indexText(title)
+	}
 	if len(title) > 80 {
 		return title[:80] + "..."
 	}

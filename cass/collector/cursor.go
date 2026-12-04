@@ -15,7 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tmc/cc"
 	"github.com/tmc/cc/cass"
+	"github.com/tmc/cc/ccredact"
+	"github.com/tmc/cc/internal/indexredact"
 	_ "modernc.org/sqlite"
 )
 
@@ -205,7 +208,10 @@ func (c *Cursor) scanStorageTable(ctx context.Context, db *sql.DB, dbPath, works
 		if err := rows.Scan(&key, &raw); err != nil {
 			continue
 		}
-		sessions := cursorSessionsFromValue(dbPath, workspace, modTime, table.name, key, raw)
+		sessions, err := cursorSessionsFromValue(dbPath, workspace, modTime, table.name, key, raw)
+		if err != nil {
+			return err
+		}
 		for _, session := range sessions {
 			if seen[session.ID] {
 				continue
@@ -228,32 +234,35 @@ func (c *Cursor) scanStorageTable(ctx context.Context, db *sql.DB, dbPath, works
 }
 
 type cursorCandidate struct {
-	pointer  string
-	parent   map[string]any
-	messages []cass.Message
+	pointer string
+	parent  map[string]any
+	values  []any
 }
 
-func cursorSessionsFromValue(dbPath, workspace string, modTime time.Time, table, key string, raw []byte) []cass.Session {
+func cursorSessionsFromValue(dbPath, workspace string, modTime time.Time, table, key string, raw []byte) ([]cass.Session, error) {
 	value, ok := decodeCursorJSON(raw)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 
 	var candidates []cursorCandidate
 	walkCursorJSON(value, "", nil, &candidates)
 	if len(candidates) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	var sessions []cass.Session
 	for _, candidate := range candidates {
-		session := cursorSessionFromCandidate(dbPath, workspace, modTime, table, key, candidate)
-		if len(session.Messages) == 0 {
+		messages, err := cursorMessagesFromArray(candidate.values)
+		if err != nil {
+			return nil, err
+		}
+		if len(messages) == 0 {
 			continue
 		}
-		sessions = append(sessions, session)
+		sessions = append(sessions, cursorSessionFromCandidate(dbPath, workspace, modTime, table, key, candidate, messages))
 	}
-	return sessions
+	return sessions, nil
 }
 
 func decodeCursorJSON(raw []byte) (any, bool) {
@@ -284,13 +293,7 @@ func walkCursorJSON(value any, pointer string, parent map[string]any, out *[]cur
 	case map[string]any:
 		for key, child := range v {
 			if arr, ok := child.([]any); ok && isCursorMessageArrayName(key) {
-				if messages := cursorMessagesFromArray(arr); len(messages) > 0 {
-					*out = append(*out, cursorCandidate{
-						pointer:  pointer + "/" + key,
-						parent:   v,
-						messages: messages,
-					})
-				}
+				*out = append(*out, cursorCandidate{pointer: pointer + "/" + key, parent: v, values: arr})
 			}
 			walkCursorJSON(child, pointer+"/"+key, v, out)
 		}
@@ -309,15 +312,22 @@ func isCursorMessageArrayName(name string) bool {
 	return false
 }
 
-func cursorMessagesFromArray(values []any) []cass.Message {
+func cursorMessagesFromArray(values []any) ([]cass.Message, error) {
+	tools, err := indexredact.NewTranscript()
+	if err != nil {
+		return nil, err
+	}
 	var messages []cass.Message
 	for i, value := range values {
 		obj, ok := value.(map[string]any)
 		if !ok {
 			continue
 		}
-		msg, ok := cursorMessageFromObject(obj)
-		if !ok {
+		msg, err := cursorMessageFromObject(obj, tools)
+		if err != nil {
+			return nil, err
+		}
+		if msg.Role == "" {
 			continue
 		}
 		if msg.ID == "" {
@@ -326,9 +336,9 @@ func cursorMessagesFromArray(values []any) []cass.Message {
 		messages = append(messages, msg)
 	}
 	if len(messages) == 0 || !cursorMessagesHaveConversationRoles(messages) {
-		return nil
+		return nil, nil
 	}
-	return messages
+	return messages, nil
 }
 
 func cursorMessagesHaveConversationRoles(messages []cass.Message) bool {
@@ -341,7 +351,7 @@ func cursorMessagesHaveConversationRoles(messages []cass.Message) bool {
 	return false
 }
 
-func cursorMessageFromObject(obj map[string]any) (cass.Message, bool) {
+func cursorMessageFromObject(obj map[string]any, tools *ccredact.Transcript) (cass.Message, error) {
 	body := obj
 	if nested, ok := mapValue(obj["message"]); ok {
 		body = mergeCursorObjects(obj, nested)
@@ -349,15 +359,34 @@ func cursorMessageFromObject(obj map[string]any) (cass.Message, bool) {
 
 	role := cursorRole(body)
 	content := cursorContent(body)
+	// Some conversations use structured tool blocks. Process those before
+	// cursorText discards the call IDs and collapses result blocks into prose.
+	if blocks, ok := body["content"].([]any); ok && tools != nil {
+		raw, err := json.Marshal(blocks)
+		if err != nil {
+			return cass.Message{}, err
+		}
+		entry := cc.Entry{Message: &cc.Message{Content: raw}}
+		projected, err := indexredact.Entry(tools, entry)
+		if err != nil {
+			return cass.Message{}, err
+		}
+		if projected.Message != entry.Message {
+			if err := json.Unmarshal(projected.Message.Content, &blocks); err != nil {
+				return cass.Message{}, err
+			}
+			content = cursorText(blocks)
+		}
+	}
 	if role == "" || content == "" {
-		return cass.Message{}, false
+		return cass.Message{}, nil
 	}
 	return cass.Message{
 		ID:        firstCursorString(body, "id", "messageId", "bubbleId", "uuid"),
 		Role:      role,
 		Content:   content,
 		CreatedAt: cursorTime(body),
-	}, true
+	}, nil
 }
 
 func mergeCursorObjects(base, overlay map[string]any) map[string]any {
@@ -462,15 +491,15 @@ func unixCursorTime(n int64) time.Time {
 	}
 }
 
-func cursorSessionFromCandidate(dbPath, workspace string, modTime time.Time, table, key string, candidate cursorCandidate) cass.Session {
+func cursorSessionFromCandidate(dbPath, workspace string, modTime time.Time, table, key string, candidate cursorCandidate, messages []cass.Message) cass.Session {
 	idHint := firstCursorString(candidate.parent, "composerId", "conversationId", "sessionId", "chatId", "id")
 	session := cass.Session{
 		ID:         cursorStableID(dbPath, table, key, candidate.pointer, idHint),
 		Agent:      "cursor",
-		Title:      cursorCandidateTitle(candidate.parent, candidate.messages, key),
+		Title:      cursorCandidateTitle(candidate.parent, messages, key),
 		Workspace:  workspace,
 		SourcePath: dbPath,
-		Messages:   candidate.messages,
+		Messages:   messages,
 		Metadata: map[string]any{
 			"storage_table": table,
 			"storage_key":   key,
@@ -513,7 +542,7 @@ func cursorCandidateTitle(parent map[string]any, messages []cass.Message, key st
 		if msg.Role != "user" {
 			continue
 		}
-		if title := firstCursorTitleLine(msg.Content); title != "" {
+		if title := firstCursorTitleLine(indexText(msg.Content)); title != "" {
 			return truncateTitle(title)
 		}
 	}

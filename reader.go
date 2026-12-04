@@ -15,9 +15,11 @@ import (
 
 	"github.com/tmc/cc/ccgit"
 	"github.com/tmc/cc/ccpaths"
+	"github.com/tmc/cc/ccredact"
 	"github.com/tmc/cc/internal/antigravityread"
 	"github.com/tmc/cc/internal/codexread"
 	"github.com/tmc/cc/internal/geminiread"
+	"github.com/tmc/cc/internal/indexredact"
 	"github.com/tmc/cc/internal/opencoderead"
 	"github.com/tmc/cc/internal/piread"
 )
@@ -623,7 +625,12 @@ type SessionSummary struct {
 // To include local git metadata, assign ccgit.ResolveGitContext(s.CWD)
 // to the returned summary's GitContext, handling the error as appropriate.
 func Summarize(file string, entries []Entry) SessionSummary {
+	return summarize(file, entries, nil)
+}
+
+func summarize(file string, entries []Entry, t *ccredact.Transcript) SessionSummary {
 	sum := newSummarizer(file)
+	sum.transcript = t
 	for _, e := range entries {
 		sum.add(e)
 	}
@@ -634,12 +641,16 @@ func Summarize(file string, entries []Entry) SessionSummary {
 // transcript in memory: entries stream through the summary one line at a time.
 // It yields the same result as [ReadFile] followed by [Summarize].
 func SummarizeFile(ctx context.Context, path string) (SessionSummary, error) {
+	return summarizeFile(ctx, path, nil)
+}
+
+func summarizeFile(ctx context.Context, path string, t *ccredact.Transcript) (SessionSummary, error) {
 	if opencoderead.IsSessionPath(path) || piread.IsSessionPath(path) || antigravityread.IsSessionPath(path) || geminiread.IsSessionPath(path) {
 		entries, err := ReadFile(ctx, path)
 		if err != nil {
 			return SessionSummary{}, err
 		}
-		return Summarize(path, entries), nil
+		return summarize(path, entries, t), nil
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -647,11 +658,12 @@ func SummarizeFile(ctx context.Context, path string) (SessionSummary, error) {
 	}
 	defer f.Close()
 	sum := newSummarizer(path)
-	r := NewReader(ctx, f)
-	for r.Next() {
-		sum.add(r.Entry())
+	sum.transcript = t
+	reader := NewReader(ctx, f)
+	for reader.Next() {
+		sum.add(reader.Entry())
 	}
-	if err := r.Err(); err != nil {
+	if err := reader.Err(); err != nil {
 		return SessionSummary{}, err
 	}
 	return sum.s, nil
@@ -659,8 +671,9 @@ func SummarizeFile(ctx context.Context, path string) (SessionSummary, error) {
 
 // summarizer folds entries into a SessionSummary incrementally.
 type summarizer struct {
-	s        SessionSummary
-	seenCWDs map[string]bool
+	s          SessionSummary
+	seenCWDs   map[string]bool
+	transcript *ccredact.Transcript // protects the first prompt before truncation
 }
 
 func newSummarizer(file string) *summarizer {
@@ -701,6 +714,15 @@ func (sum *summarizer) add(e Entry) {
 	if e.Type == "system" && e.Subtype == "compact_boundary" {
 		s.Compactions++
 	}
+	message := e.Message
+	if sum.transcript != nil && s.FirstPrompt == "" {
+		projected, err := indexredact.Entry(sum.transcript, e)
+		if err != nil {
+			s.FirstPrompt = "[redacted:withheld]"
+		} else {
+			message = projected.Message
+		}
+	}
 	if e.Message != nil && !e.IsCompactSummary {
 		switch e.Message.Role {
 		case "user":
@@ -709,7 +731,7 @@ func (sum *summarizer) add(e Entry) {
 			}
 			s.UserMessages++
 			if s.FirstPrompt == "" && !e.IsMeta && !IsHarnessPreamble(e.Message.TextContent()) {
-				s.FirstPrompt = ExtractText(e.Message.Content)
+				s.FirstPrompt = collapseWhitespace(message.TextContent(), 200)
 			}
 			if s.Model == "" && e.Message.Model != "" {
 				s.Model = e.Message.Model

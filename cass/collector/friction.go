@@ -13,6 +13,7 @@ import (
 	"github.com/tmc/cc/cass"
 	"github.com/tmc/cc/ccfriction"
 	"github.com/tmc/cc/internal/geminiread"
+	"github.com/tmc/cc/internal/indexredact"
 )
 
 // FrictionForSource reads an indexed session's source with the same rules as its
@@ -113,9 +114,29 @@ func markSidechain(events []ccfriction.Event, agentID string) {
 type transcript struct {
 	parent    []cc.Entry
 	entries   []cc.Entry
+	ends      []int // boundaries between parent and child transcripts
 	workspace string
 	childErr  error
 	friction  []ccfriction.Event
+}
+
+// indexedEntries keeps tool-call IDs local to the file that recorded them.
+// Independent children may reuse their parent's session ID and tool-use IDs.
+func (tr *transcript) indexedEntries() ([]cc.Entry, error) {
+	if len(tr.ends) <= 1 {
+		return indexredact.Entries(tr.entries)
+	}
+	out := make([]cc.Entry, 0, len(tr.entries))
+	start := 0
+	for _, end := range tr.ends {
+		entries, err := indexredact.Entries(tr.entries[start:end])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, entries...)
+		start = end
+	}
+	return out, nil
 }
 
 func readTranscript(ctx context.Context, config cass.ScanConfig, agent, path string) (transcript, error) {
@@ -142,6 +163,7 @@ func readTranscript(ctx context.Context, config cass.ScanConfig, agent, path str
 		return transcript{}, fmt.Errorf("empty session: %s", path)
 	}
 	tr.entries = tr.parent[:len(tr.parent):len(tr.parent)]
+	tr.ends = append(tr.ends, len(tr.parent))
 	tr.friction = frictionEvents(agent, tr.parent)
 	if !strings.HasSuffix(path, ".jsonl") {
 		return tr, nil
@@ -184,6 +206,7 @@ func (tr *transcript) addSubagents(ctx context.Context, config cass.ScanConfig, 
 		markSidechain(events, strings.TrimSuffix(strings.TrimPrefix(name, agentFilePrefix), ".jsonl"))
 		tr.friction = append(tr.friction, events...)
 		tr.entries = append(tr.entries, entries...)
+		tr.ends = append(tr.ends, len(tr.entries))
 	}
 	if agent != "claude-code" || workflow {
 		return errors.Join(errs...)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tmc/cc/ccpaths"
+	"github.com/tmc/cc/ccredact"
 	"github.com/tmc/cc/internal/antigravityread"
 	"github.com/tmc/cc/internal/opencoderead"
 	"github.com/tmc/cc/internal/piread"
@@ -386,7 +387,11 @@ func antigravityIndexEntry(path string, cutoff time.Time, project string) *Index
 	if err != nil {
 		return nil
 	}
-	s := Summarize(path, parsed)
+	var transcript *ccredact.Transcript
+	if stamp != "" {
+		transcript = cacheTranscript()
+	}
+	s := summarize(path, parsed, transcript)
 	if s.TotalLines == 0 || s.LastTime.Before(cutoff) {
 		return nil
 	}
@@ -406,6 +411,6 @@ func antigravityIndexEntry(path string, cutoff time.Time, project string) *Index
 		Created:      created,
 		Modified:     modified,
 	}
-	sessionCache.put(path, stamp, e)
+	e = sessionCache.put(path, stamp, e)
 	return &e
 }

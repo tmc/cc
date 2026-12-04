@@ -16,6 +16,7 @@ import (
 	"github.com/tmc/cc/ccpaths"
 	"github.com/tmc/cc/ccusage"
 	"github.com/tmc/cc/internal/antigravityread"
+	"github.com/tmc/cc/internal/indexredact"
 )
 
 var (
@@ -162,14 +163,18 @@ func (c *Antigravity) emitSession(ctx context.Context, dir string, config cass.S
 }
 
 func (c *Antigravity) parseBrainSession(dir string) (cass.Session, error) {
-	entries, err := cc.ReadFile(context.Background(), dir)
+	rawEntries, err := cc.ReadFile(context.Background(), dir)
 	if err != nil {
 		return cass.Session{}, err
 	}
-	if len(entries) == 0 {
+	if len(rawEntries) == 0 {
 		return cass.Session{}, fmt.Errorf("empty session: %s", dir)
 	}
 
+	entries, err := indexredact.Entries(rawEntries)
+	if err != nil {
+		return cass.Session{}, err
+	}
 	sum := cc.Summarize(dir, entries)
 
 	var messages []cass.Message
@@ -194,7 +199,7 @@ func (c *Antigravity) parseBrainSession(dir string) (cass.Session, error) {
 		})
 	}
 
-	stats := ExtractStats(entries)
+	stats := ExtractStats(rawEntries)
 	// Override turns with our computed count to keep consistency
 	stats.Turns = turns
 
@@ -241,7 +246,7 @@ func (c *Antigravity) parseBrainSession(dir string) (cass.Session, error) {
 		}
 	}
 
-	subagents := extractAntigravitySubagentRuns(context.Background(), dir, entries, cass.Session{ID: id, Workspace: workspace})
+	subagents := extractAntigravitySubagentRuns(context.Background(), dir, rawEntries, cass.Session{ID: id, Workspace: workspace})
 	if len(subagents) > 0 {
 		stats.SubagentSpawns = len(subagents)
 	}
@@ -264,8 +269,8 @@ func (c *Antigravity) parseBrainSession(dir string) (cass.Session, error) {
 		Subagents:  subagents,
 		Skills:     skills,
 		Stats:      stats,
-		Friction:   frictionEvents(c.Name(), entries),
-		Usage:      cass.UsageEvents(ccusage.FromEntries(c.Name(), entries)),
+		Friction:   frictionEvents(c.Name(), rawEntries),
+		Usage:      cass.UsageEvents(ccusage.FromEntries(c.Name(), rawEntries)),
 		Metadata:   meta,
 	}, nil
 }

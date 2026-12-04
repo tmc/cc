@@ -133,7 +133,7 @@ LENS: CUSTOM/HANDWRITTEN APIs (esp. JACCL). Decide.`)
 		t.Fatal(err)
 	}
 
-	agents, _ := readWorkflowAgents(cass.WorkflowRun{TranscriptDir: dir}, info, nil)
+	agents, _ := readWorkflowAgents(cass.WorkflowRun{TranscriptDir: dir}, info, nil, true)
 	if len(agents) != 3 {
 		t.Fatalf("agents = %d, want 3", len(agents))
 	}
@@ -169,7 +169,7 @@ func TestReadWorkflowAgentsClosesStartedAgentsWhenWorkflowCompletes(t *testing.T
 	agents, _ := readWorkflowAgents(cass.WorkflowRun{
 		TranscriptDir: dir,
 		CompletedAt:   time.Now(),
-	}, workflowScriptInfo{LensKeys: []string{"architecture"}}, nil)
+	}, workflowScriptInfo{LensKeys: []string{"architecture"}}, nil, true)
 	if len(agents) != 1 {
 		t.Fatalf("agents = %d, want 1", len(agents))
 	}

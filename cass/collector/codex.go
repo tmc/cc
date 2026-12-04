@@ -16,6 +16,7 @@ import (
 	"github.com/tmc/cc/cass"
 	"github.com/tmc/cc/ccpaths"
 	"github.com/tmc/cc/ccusage"
+	"github.com/tmc/cc/internal/indexredact"
 )
 
 // Codex collects sessions from Codex JSONL files.
@@ -127,14 +128,18 @@ func (c *Codex) scanDir(ctx context.Context, root string, config cass.ScanConfig
 }
 
 func (c *Codex) parseSession(ctx context.Context, config cass.ScanConfig, path string) (cass.Session, error) {
-	entries, err := readSessionFile(ctx, config, path)
+	raw, err := readSessionFile(ctx, config, path)
 	if err != nil {
 		return cass.Session{}, err
 	}
-	if len(entries) == 0 {
+	if len(raw) == 0 {
 		return cass.Session{}, fmt.Errorf("empty session: %s", path)
 	}
 
+	entries, err := indexredact.Entries(raw)
+	if err != nil {
+		return cass.Session{}, err
+	}
 	sum := cc.Summarize(path, entries)
 	agent := codexAgent(entries)
 
@@ -156,7 +161,7 @@ func (c *Codex) parseSession(ctx context.Context, config cass.ScanConfig, path s
 	}
 
 	links := ExtractLinks(entries)
-	stats := ExtractStats(entries)
+	stats := ExtractStats(raw)
 	goals := extractCodexGoals(entries)
 	skills := ExtractSkills(entries, agent)
 
@@ -196,8 +201,8 @@ func (c *Codex) parseSession(ctx context.Context, config cass.ScanConfig, path s
 		Goals:      goals,
 		Skills:     skills,
 		Stats:      stats,
-		Friction:   codexFriction(agent, entries),
-		Usage:      cass.UsageEvents(ccusage.FromEntries(agent, ownEntries(entries))),
+		Friction:   codexFriction(agent, raw),
+		Usage:      cass.UsageEvents(ccusage.FromEntries(agent, ownEntries(raw))),
 		Metadata:   meta,
 	}
 	session.Subagents = extractCodexSubagentRuns(entries, session)

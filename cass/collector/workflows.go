@@ -13,6 +13,7 @@ import (
 
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/cass"
+	"github.com/tmc/cc/internal/indexredact"
 )
 
 const workflowStringPattern = "(?:'([^']*)'|\"([^\"]*)\"|`([^`]*)`)"
@@ -98,7 +99,7 @@ func ExtractWorkflows(sessionPath string, entries []cc.Entry) []cass.WorkflowRun
 		script := enrichWorkflowFromScriptFile(w)
 		if w.TranscriptDir != "" {
 			var earliest time.Time
-			w.Agents, earliest = readWorkflowAgents(*w, script, states[w.RunID].Progress)
+			w.Agents, earliest = readWorkflowAgents(*w, script, states[w.RunID].Progress, true)
 			if len(w.Agents) > w.AgentCount {
 				w.AgentCount = len(w.Agents)
 			}
@@ -436,7 +437,7 @@ func EnrichWorkflowMetadata(w *cass.WorkflowRun) {
 	}
 	info := enrichWorkflowFromScriptFile(w)
 	if needsWorkflowAgentEnrichment(w) {
-		if agents, _ := readWorkflowAgents(*w, info, readWorkflowStateFile(w.SourcePath).Progress); len(agents) > 0 {
+		if agents, _ := readWorkflowAgents(*w, info, readWorkflowStateFile(w.SourcePath).Progress, false); len(agents) > 0 {
 			w.Agents = agents
 			if w.AgentCount == 0 {
 				w.AgentCount = len(agents)
@@ -596,7 +597,7 @@ func workflowAgentType(optionsTail string) string {
 // elsewhere; here we capture just the metadata for tree rendering and per-agent
 // search attribution. Journal start order is preferred; file-name order is the
 // fallback for transcripts missing journal entries.
-func readWorkflowAgents(w cass.WorkflowRun, script workflowScriptInfo, progress []workflowProgressRec) ([]cass.WorkflowAgent, time.Time) {
+func readWorkflowAgents(w cass.WorkflowRun, script workflowScriptInfo, progress []workflowProgressRec, forIndex bool) ([]cass.WorkflowAgent, time.Time) {
 	dir := w.TranscriptDir
 	var earliest time.Time
 	infos, err := os.ReadDir(dir)
@@ -647,6 +648,9 @@ func readWorkflowAgents(w cass.WorkflowRun, script workflowScriptInfo, progress 
 		ev := journal[id]
 
 		entries, err := cc.ReadFile(context.Background(), path)
+		if err == nil && forIndex {
+			entries, err = indexredact.Entries(entries)
+		}
 		if err == nil && len(entries) > 0 {
 			if t := workflowAgentTitle(cc.Summarize(path, entries)); t != "" {
 				a.Title = t

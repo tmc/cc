@@ -21,6 +21,7 @@ import (
 	"github.com/tmc/cc/cass/service"
 	"github.com/tmc/cc/cass/store"
 	"github.com/tmc/cc/cass/web"
+	"github.com/tmc/cc/internal/indexredact"
 	"github.com/tmc/cc/internal/sessionview"
 )
 
@@ -179,6 +180,10 @@ func runBackfillArtifacts(ctx context.Context, dbPath string, args []string, jso
 		entries, err := cc.ReadFile(ctx, source.SourcePath)
 		if err != nil {
 			return fmt.Errorf("read transcript %s: %w", source.SourcePath, err)
+		}
+		entries, err = indexredact.Entries(entries)
+		if err != nil {
+			return fmt.Errorf("redact transcript %s: %w", source.SourcePath, err)
 		}
 		backfills = append(backfills, backfill{
 			sessionID: source.SessionID,

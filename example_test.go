@@ -3,6 +3,8 @@ package cc_test
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/tmc/cc"
@@ -131,4 +133,44 @@ func ExampleApplyPatchPaths() {
 	// Output:
 	// old.go
 	// new.go
+}
+
+func ExampleForgetCachedSessions() {
+	restore := exampleCacheHome()
+	defer restore()
+	err := cc.ForgetCachedSessions(filepath.Join(os.Getenv("HOME"), "session.jsonl"))
+	fmt.Println(err)
+	// Output: <nil>
+}
+
+func ExampleRedactSessionCache() {
+	restore := exampleCacheHome()
+	defer restore()
+	fmt.Println(cc.RedactSessionCache())
+	// Output: <nil>
+}
+
+// Give the examples their own cache.
+func exampleCacheHome() func() {
+	dir, err := os.MkdirTemp("", "cc-cache-example")
+	if err != nil {
+		panic(err)
+	}
+	restore := func() { os.RemoveAll(dir) }
+	for k, v := range map[string]string{"HOME": dir, "XDG_CACHE_HOME": dir, "CC_INDEX_REDACT": "true"} {
+		old, ok := os.LookupEnv(k)
+		if err := os.Setenv(k, v); err != nil {
+			panic(err)
+		}
+		next := restore
+		restore = func() {
+			if ok {
+				os.Setenv(k, old)
+			} else {
+				os.Unsetenv(k)
+			}
+			next()
+		}
+	}
+	return restore
 }

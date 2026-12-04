@@ -482,7 +482,7 @@ func titleFromMessages(messages []cass.Message) string {
 		if m.Role != "user" {
 			continue
 		}
-		for _, line := range strings.Split(m.Content, "\n") {
+		for _, line := range strings.Split(indexText(m.Content), "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" {
 				continue

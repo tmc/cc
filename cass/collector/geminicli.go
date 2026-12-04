@@ -146,7 +146,11 @@ func (c *GeminiCLI) parseSession(ctx context.Context, config cass.ScanConfig, pa
 	if err != nil {
 		return cass.Session{}, err
 	}
-	entries, workspace := tr.entries, tr.workspace
+	entries, err := tr.indexedEntries()
+	if err != nil {
+		return cass.Session{}, err
+	}
+	workspace := tr.workspace
 
 	sum := cc.Summarize(path, entries)
 
@@ -176,7 +180,7 @@ func (c *GeminiCLI) parseSession(ctx context.Context, config cass.ScanConfig, pa
 	id := sessionID(path)
 
 	links := ExtractLinks(entries)
-	stats := ExtractStats(entries)
+	stats := ExtractStats(tr.entries)
 
 	teamLinks := ExtractTeamLinks(entries)
 	links = append(links, teamLinks...)
@@ -213,7 +217,7 @@ func (c *GeminiCLI) parseSession(ctx context.Context, config cass.ScanConfig, pa
 		Messages:   messages,
 		Stats:      stats,
 		Friction:   tr.friction,
-		Usage:      cass.UsageEvents(ccusage.FromEntries(c.Name(), entries)),
+		Usage:      cass.UsageEvents(ccusage.FromEntries(c.Name(), tr.entries)),
 		Skills:     ExtractSkills(entries, c.Name()),
 		Metadata:   meta,
 		TeamName:   teamName,
