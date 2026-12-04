@@ -79,7 +79,7 @@ func TestTurnAborted(t *testing.T) {
 		{`{"type":"turn_aborted","reason":"interrupted","error":{"message":"unavailable"}}`, false},
 	} {
 		e, _, ok := DecodePayload("event_msg", time.Time{}, json.RawMessage(tt.payload))
-		if ok != tt.want || ok && (e.Subtype != "turn_aborted" || e.Type != "system" || e.UUID != "turn") {
+		if ok != tt.want || ok && (e.Subtype != "turn_aborted" || e.Source != "codex" || e.Type != "system" || e.UUID != "turn") {
 			t.Errorf("DecodePayload(%s) = %+v, %v", tt.payload, e, ok)
 		}
 	}

@@ -387,6 +387,7 @@ func decodeCodexEventMsg(env codexEnvelope) (ccmodel.Entry, bool) {
 		return ccmodel.Entry{
 			Type:      "system",
 			Subtype:   "turn_aborted",
+			Source:    "codex",
 			UUID:      payload.TurnID,
 			Timestamp: env.Timestamp,
 		}, true
