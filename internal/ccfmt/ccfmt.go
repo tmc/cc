@@ -22,6 +22,7 @@ import (
 
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/ccpaths"
+	"github.com/tmc/cc/ccredact"
 	"github.com/tmc/cc/internal/transcript"
 )
 
@@ -79,14 +80,6 @@ func New(opts Options) (*Formatter, error) {
 		return nil, err
 	}
 	return f, nil
-}
-
-var defaultRedactions = []struct {
-	re   *regexp.Regexp
-	repl string
-}{
-	{regexp.MustCompile(`\bpk_test_[A-Za-z0-9_]+\b`), "pk_test_XXXXX..."},
-	{regexp.MustCompile(`\bsk_test_[A-Za-z0-9_]+\b`), "sk_test_XXXXX..."},
 }
 
 var redactImageDataFunc = redactImageData
@@ -914,10 +907,8 @@ func (f *Formatter) redactText(s string) string {
 	if !f.opts.Redact || s == "" {
 		return s
 	}
-	for _, rule := range defaultRedactions {
-		s = rule.re.ReplaceAllString(s, rule.repl)
-	}
-	return s
+	out, _ := (ccredact.Redactor{}).String(s)
+	return out
 }
 
 func (f *Formatter) applyCleanupPreset() {

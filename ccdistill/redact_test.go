@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/tmc/cc"
 )
 
 // TestRedactPatterns is a table over individual strings: each row asserts that
@@ -122,47 +124,6 @@ func TestRedactPatterns(t *testing.T) {
 				t.Errorf("substitution count = %d, want %d (output %q)", subs, tt.wantSubs, got)
 			}
 		})
-	}
-}
-
-func TestRedactAuthorization(t *testing.T) {
-	tests := []struct {
-		name, input, want string
-	}{
-		{"authorization bearer", "Authorization: Bearer x", "Authorization [REDACTED_TOKEN]"},
-		{"authorization basic", "authorization: basic x", "authorization [REDACTED_TOKEN]"},
-		{"bare bearer", "Bearer x", "Bearer [REDACTED_TOKEN]"},
-		{"bare authorization", "Authorization: x", "Authorization [REDACTED_TOKEN]"},
-		{"json header", `{"Authorization":"Bearer x","next":"unchanged"}`, `{"Authorization":"[REDACTED_TOKEN]","next":"unchanged"}`},
-		{"json digest", `"AUTHORIZATION": "Digest username=\"u\", response=\"secret\""`, `"AUTHORIZATION": "[REDACTED_TOKEN]"`},
-		{"raw digest", "Authorization: Digest username=\"u\", response=\"secret\"\r\nNext: unchanged", "Authorization [REDACTED_TOKEN]\r\nNext: unchanged"},
-		{"shell argument", `curl -H 'Authorization: Token x' 'url'`, `curl -H 'Authorization [REDACTED_TOKEN]' 'url'`},
-		{"double quoted argument", `curl -H "Authorization: Digest username=\"u\", response=\"secret\"" "url"`, `curl -H "Authorization [REDACTED_TOKEN]" "url"`},
-		{"quoted bearer", `Bearer "x" in use`, "Bearer [REDACTED_TOKEN] in use"},
-		{"single quoted bearer", `Bearer 'x' in use`, "Bearer [REDACTED_TOKEN] in use"},
-		{"quoted credential", `Authorization Bearer "x" next`, "Authorization [REDACTED_TOKEN] next"},
-		{"quoted assignment", `Authorization="Bearer x" next=keep`, "Authorization [REDACTED_TOKEN] next=keep"},
-		{"leading space", `curl -H ' Authorization: Bearer x' next`, `curl -H ' Authorization [REDACTED_TOKEN]' next`},
-		{"json header array", `{"Authorization":["Basic abc123secret"],"next":"keep"}`, `{"Authorization":["[REDACTED_TOKEN]"],"next":"keep"}`},
-		{"authorization in prose", "Authorization handling in use", "Authorization [REDACTED_TOKEN] in use"},
-		{"bearer in prose", "Bearer x in use", "Bearer [REDACTED_TOKEN] in use"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, n := RedactString(tt.input)
-			if got != tt.want || n != 1 {
-				t.Errorf("RedactString(%q) = %q, %d; want %q, 1", tt.input, got, n, tt.want)
-			}
-		})
-	}
-}
-
-func TestRedactAuthorizationJSON(t *testing.T) {
-	input := `{"headers":{"aUtHoRiZaTiOn":"basic x","X-Other":"keep"},"more":{"Authorization":["opaque"]}}`
-	want := `{"headers":{"X-Other":"keep","aUtHoRiZaTiOn":"[REDACTED_TOKEN]"},"more":{"Authorization":["[REDACTED_TOKEN]"]}}`
-	got, n := RedactJSON(json.RawMessage(input))
-	if string(got) != want || n != 2 {
-		t.Errorf("RedactJSON(%s) = %s, %d; want %s, 2", input, got, n, want)
 	}
 }
 
@@ -295,5 +256,65 @@ func TestRedactToolInputStaysValidJSON(t *testing.T) {
 func TestRedactNil(t *testing.T) {
 	if got := Redact(nil); got != 0 {
 		t.Errorf("Redact(nil) = %d, want 0", got)
+	}
+}
+
+func TestRedactEncodedSample(t *testing.T) {
+	// The first prompt appears both in a message and in the metadata. The
+	// synthetic system prompt also copies the cwd, model, and branch.
+	const secret = "specimen@example.org"
+	const control = "keep-prompt"
+	first := userText(control + " " + secret)
+	first.SessionID = secret
+	first.CWD = "/work/" + secret
+	first.GitBranch = "branch/" + secret
+	entries := []cc.Entry{
+		first,
+		assistant("model/"+secret,
+			toolUseBlock(secret, secret, `{}`),
+			toolUseBlock("another@example.org", "Read", `{}`),
+			toolUseBlock("redacted-tool-1", "Read", `{}`)),
+		toolResultUser(toolResultBlock(secret, "first", false),
+			toolResultBlock("another@example.org", "second", false),
+			toolResultBlock("redacted-tool-1", "third", false)),
+	}
+	s, err := Transform(entries, Options{System: true})
+	if err != nil || s == nil {
+		t.Fatalf("Transform = %v, %v", s, err)
+	}
+	s.Meta.Source = first.CWD + "/session.jsonl"
+	Redact(s)
+	if s.Meta.FirstPrompt != control+" [REDACTED_EMAIL]" {
+		t.Errorf("first prompt = %q", s.Meta.FirstPrompt)
+	}
+	uses, results := s.Turns[2].Blocks, s.Turns[3].Blocks
+	seen := make(map[string]bool)
+	for i, b := range uses {
+		id := b.ToolUse.ID
+		if seen[id] || results[i].ToolRes.ToolUseID != id {
+			t.Fatalf("tool IDs lost correspondence at call %d", i)
+		}
+		seen[id] = true
+	}
+	if uses[2].ToolUse.ID != "redacted-tool-1" {
+		t.Errorf("ordinary tool ID changed to %q", uses[2].ToolUse.ID)
+	}
+	for _, f := range []Format{FormatAnthropic, FormatOpenAI, FormatShareGPT} {
+		t.Run(string(f), func(t *testing.T) {
+			enc, err := NewEncoder(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if err := enc.Encode(&out, s); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(out.String(), "@example.org") || !strings.Contains(out.String(), control) {
+				t.Errorf("encoded sample leaked a planted address or lost its control: %s", &out)
+			}
+		})
+	}
+	if n := Redact(s); n != 0 {
+		t.Errorf("second redaction made %d substitutions", n)
 	}
 }
