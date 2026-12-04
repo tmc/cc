@@ -279,3 +279,30 @@ func TestDenialSources(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamingInterrupt(t *testing.T) {
+	a, b := use("a", "Read", "{}"), use("b", "Edit", "{}")
+	a.Message.ID, b.Message.ID = "stream", "stream"
+	interrupt := entry("user", cc.ContentBlock{Type: "text", Text: "[Request interrupted by user for tool use]"})
+	for _, tt := range []struct {
+		name    string
+		entries []cc.Entry
+		wantA   string
+	}{
+		{"both pending", []cc.Entry{a, b, interrupt}, "interrupted"},
+		{"one resolved", []cc.Entry{a, result("a", false), b, interrupt}, "ok"},
+		{"new message", []cc.Entry{a, use("b", "Edit", "{}"), interrupt}, "unanswered"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := map[string]string{}
+			for _, v := range FromEntries("claude-code", tt.entries) {
+				if v.ToolUseID != "" {
+					got[v.ToolUseID] = v.Kind
+				}
+			}
+			if got["a"] != tt.wantA || got["b"] != "interrupted" {
+				t.Errorf("call outcomes = %v, want a=%s b=interrupted", got, tt.wantA)
+			}
+		})
+	}
+}

@@ -46,8 +46,9 @@ type chain struct {
 
 type chainState struct {
 	pending   toolresult.Pending[int]
-	lastBatch []int // calls in the most recent assistant message
-	assistant bool  // an assistant has spoken since the last user turn
+	lastBatch []int  // calls in the most recent assistant message
+	messageID string // streamed entries can belong to the same message
+	assistant bool   // an assistant has spoken since the last user turn
 }
 
 // FromEntries measures one normalized session. It ignores request copies and
@@ -137,7 +138,14 @@ func FromEntries(agent string, entries []cc.Entry) []Event {
 		}
 		if e.Type == "assistant" {
 			s.assistant = !e.IsMeta
-			s.lastBatch = s.lastBatch[:0]
+			var id string
+			if e.Message != nil {
+				id = e.Message.ID
+			}
+			if id == "" || id != s.messageID {
+				s.lastBatch = s.lastBatch[:0]
+			}
+			s.messageID = id
 		}
 		for j, b := range blocks {
 			position++
