@@ -70,6 +70,14 @@
 //
 //	cass index /path/to/seshi-store
 //
+// To index GenAI spans, point CASS_OTLP_DIR at the directory where the
+// OpenTelemetry Collector file exporter writes uncompressed JSON traces.
+// The default is ~/.cass/otlp. Keep rotated files for conversations that
+// may receive late spans. Sessions appear ten minutes after their last span.
+// cass indexes usage and tool counts even when content capture is disabled.
+//
+//	CASS_OTLP_DIR=/path/to/trace-spool cass index
+//
 // Search the index, optionally filtered by workspace or git worktree:
 //
 //	cass search "retry policy"

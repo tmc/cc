@@ -476,15 +476,26 @@ func (s *DB) migrate() error {
 	} {
 		s.db.Exec(col) // ignore "duplicate column" errors
 	}
+	if err := migrateConversationKeys(s.db); err != nil {
+		return fmt.Errorf("migrate conversation keys: %w", err)
+	}
 	return s.fillUsageRollup()
 }
 
 // BatchIndex adds or updates sessions atomically.
 func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
+	_, err := s.IndexSessions(ctx, sessions)
+	return err
+}
+
+// IndexSessions adds or updates a batch atomically and returns the number
+// written. It skips telemetry sessions already covered by native transcripts.
+func (s *DB) IndexSessions(ctx context.Context, sessions []cass.Session) (int, error) {
+	written := len(sessions)
 	clean := prepareIndexBatch(s.redactor, sessions)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
+		return 0, fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
 
@@ -496,11 +507,11 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 			goal_count, active_goal_count, completed_goal_count, goals_json,
 			skill_count, selected_skill_count, loaded_skill_count, skills_json, sparkline, stats_json,
 			team_name, agent_name, is_team_lead, git_common_dir, branch, subagent_run_count,
-			workflow_runs, workflow_agent_runs, workflow_task_ops)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			workflow_runs, workflow_agent_runs, workflow_task_ops, conversation_key)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
-		return fmt.Errorf("prepare sessions: %w", err)
+		return 0, fmt.Errorf("prepare sessions: %w", err)
 	}
 	defer sessStmt.Close()
 
@@ -509,7 +520,7 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
-		return fmt.Errorf("prepare links: %w", err)
+		return 0, fmt.Errorf("prepare links: %w", err)
 	}
 	defer linkStmt.Close()
 
@@ -519,7 +530,7 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
-		return fmt.Errorf("prepare artifact events: %w", err)
+		return 0, fmt.Errorf("prepare artifact events: %w", err)
 	}
 	defer artifactStmt.Close()
 
@@ -535,7 +546,7 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
-		return fmt.Errorf("prepare subagent_runs: %w", err)
+		return 0, fmt.Errorf("prepare subagent_runs: %w", err)
 	}
 	defer runStmt.Close()
 
@@ -550,13 +561,13 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
-		return fmt.Errorf("prepare workflows: %w", err)
+		return 0, fmt.Errorf("prepare workflows: %w", err)
 	}
 	defer wfStmt.Close()
 
 	skillStmt, err := tx.PrepareContext(ctx, insertSessionSkillSQL)
 	if err != nil {
-		return fmt.Errorf("prepare session_skills: %w", err)
+		return 0, fmt.Errorf("prepare session_skills: %w", err)
 	}
 	defer skillStmt.Close()
 
@@ -569,7 +580,7 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
-		return fmt.Errorf("prepare usage_events: %w", err)
+		return 0, fmt.Errorf("prepare usage_events: %w", err)
 	}
 	defer usageStmt.Close()
 
@@ -582,10 +593,22 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 		// Acquire the write lock before reading the old row. Otherwise two
 		// writers can take snapshots that cannot both be upgraded to write.
 		if _, err := tx.ExecContext(ctx, "DELETE FROM subagent_runs WHERE parent_session_id = ?", sess.ID); err != nil {
-			return fmt.Errorf("clear subagent_runs %s: %w", sess.ID, err)
+			return 0, fmt.Errorf("clear subagent_runs %s: %w", sess.ID, err)
+		}
+		key := conversationKey(sess)
+		if key != nil {
+			skip, removed, err := reconcileConversation(ctx, tx, sess, key, usageHours)
+			if err != nil {
+				return 0, fmt.Errorf("index conversation for %s: %w", sess.ID, err)
+			}
+			replaced = replaced || removed
+			if skip {
+				written--
+				continue
+			}
 		}
 		if err := checkReplacement(ctx, tx, sess.ID, &replaced); err != nil {
-			return err
+			return 0, err
 		}
 		sess.Goals = normalizeGoals(sess.Goals)
 		content := buildContent(sess)
@@ -641,14 +664,15 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 			sess.Stats.WorkflowRuns,
 			sess.Stats.WorkflowAgentRuns,
 			sess.Stats.WorkflowTaskOps,
+			key,
 		)
 		if err != nil {
-			return fmt.Errorf("insert %s: %w", sess.ID, err)
+			return 0, fmt.Errorf("insert %s: %w", sess.ID, err)
 		}
 
 		// Artifact publication events: clear and reinsert for this session.
 		if _, err := tx.ExecContext(ctx, "DELETE FROM artifact_events WHERE session_id = ?", sess.ID); err != nil {
-			return fmt.Errorf("clear artifact events %s: %w", sess.ID, err)
+			return 0, fmt.Errorf("clear artifact events %s: %w", sess.ID, err)
 		}
 		for _, art := range sess.Artifacts {
 			if art.Source != "tool_result" || art.EventID == "" {
@@ -657,7 +681,7 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 			if _, err := artifactStmt.ExecContext(ctx,
 				sess.ID, art.EventID, art.Kind, art.ID, art.URL, art.Path, art.Title, art.Source, art.Timestamp,
 			); err != nil {
-				return fmt.Errorf("insert artifact event %s/%s: %w", sess.ID, art.EventID, err)
+				return 0, fmt.Errorf("insert artifact event %s/%s: %w", sess.ID, art.EventID, err)
 			}
 		}
 
@@ -694,13 +718,13 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 				isCompaction,
 				now,
 			); err != nil {
-				return fmt.Errorf("insert subagent_run %s/%s: %w", sess.ID, run.AgentID, err)
+				return 0, fmt.Errorf("insert subagent_run %s/%s: %w", sess.ID, run.AgentID, err)
 			}
 		}
 
 		// Workflow runs: clear and reinsert for this session.
 		if _, err := tx.ExecContext(ctx, "DELETE FROM workflows WHERE parent_session_id = ?", sess.ID); err != nil {
-			return fmt.Errorf("clear workflows %s: %w", sess.ID, err)
+			return 0, fmt.Errorf("clear workflows %s: %w", sess.ID, err)
 		}
 		for _, wf := range sess.Workflows {
 			phasesJSON := "[]"
@@ -747,25 +771,25 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 				wf.Args,
 				wf.Result,
 			); err != nil {
-				return fmt.Errorf("insert workflow %s/%s: %w", sess.ID, wf.RunID, err)
+				return 0, fmt.Errorf("insert workflow %s/%s: %w", sess.ID, wf.RunID, err)
 			}
 		}
 
 		if err := writeSessionFriction(ctx, tx, sess.ID, sess.Friction); err != nil {
-			return err
+			return 0, err
 		}
 		if err := writeSessionSkills(ctx, tx, skillStmt, sess.ID, sess.Agent, sess.Skills); err != nil {
-			return err
+			return 0, err
 		}
 
 		// Usage events: clear and reinsert for this session. The hours the old
 		// and new rows touch are collected as they go and the rollup for those
 		// hours is recomputed once, before the transaction commits.
 		if err := sessionUsageHours(ctx, tx, sess.ID, usageHours); err != nil {
-			return err
+			return 0, err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM usage_events WHERE session_id = ?", sess.ID); err != nil {
-			return fmt.Errorf("clear usage_events %s: %w", sess.ID, err)
+			return 0, fmt.Errorf("clear usage_events %s: %w", sess.ID, err)
 		}
 		for _, u := range sess.Usage {
 			// A harness that records no per-request timestamp falls back to the
@@ -783,7 +807,7 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 			}
 			own, removed, err := claimRequest(ctx, tx, sess.Agent, u.RequestID, sess.StartedAt.Unix(), sess.ID, usageHours)
 			if err != nil {
-				return err
+				return 0, err
 			}
 			s.addDedup(sess.Agent, removed.Requests, removed.Tokens)
 			if !own {
@@ -811,30 +835,30 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 				boolInt(u.OutputEstimated),
 				u.RequestID,
 			); err != nil {
-				return fmt.Errorf("insert usage_event %s: %w", sess.ID, err)
+				return 0, fmt.Errorf("insert usage_event %s: %w", sess.ID, err)
 			}
 		}
 
 		// A mapping can also have been recorded by an earlier request or
 		// SaveMapping. Refresh its copy even if this scan has no iTerm ID.
 		if _, err := tx.ExecContext(ctx, "UPDATE session_mapping SET title = ?, workspace = ? WHERE cass_session = ?", sess.Title, sess.Workspace, sess.ID); err != nil {
-			return fmt.Errorf("refresh session mappings: %w", err)
+			return 0, fmt.Errorf("refresh session mappings: %w", err)
 		}
 
 		// Store iTerm2 <-> Claude session mapping.
 		claudeSID := claudeSessionIDForSession(sess)
 		if itermSID, ok := sess.Metadata["iterm_session"].(string); ok && itermSID != "" {
 			if err := upsertSessionMapping(ctx, tx, itermSID, claudeSID, sess.ID, sess.Workspace, sess.Title, sess.StartedAt.Unix()); err != nil {
-				return fmt.Errorf("map session %s: %w", sess.ID, err)
+				return 0, fmt.Errorf("map session %s: %w", sess.ID, err)
 			}
 		}
 		if err := upsertRequestMappingsForSession(ctx, tx, sess, claudeSID); err != nil {
-			return fmt.Errorf("map request sessions %s: %w", sess.ID, err)
+			return 0, fmt.Errorf("map request sessions %s: %w", sess.ID, err)
 		}
 
 		// Store session links.
 		if _, err := tx.ExecContext(ctx, "DELETE FROM session_links WHERE session_id = ?", sess.ID); err != nil {
-			return fmt.Errorf("clear session links: %w", err)
+			return 0, fmt.Errorf("clear session links: %w", err)
 		}
 		if links, ok := sess.Metadata["session_links"].([]cass.SessionLink); ok {
 			for _, link := range links {
@@ -848,24 +872,24 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 					link.Timestamp,
 					link.TeamName,
 				); err != nil {
-					return fmt.Errorf("insert session link: %w", err)
+					return 0, fmt.Errorf("insert session link: %w", err)
 				}
 			}
 		}
 	}
 
 	if err := recomputeUsageHours(ctx, tx, usageHours); err != nil {
-		return err
+		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return 0, err
 	}
 	if replaced {
-		return truncateWAL(ctx, s.db)
+		return written, truncateWAL(ctx, s.db)
 	}
 	// Checkpoint WAL after each batch to prevent unbounded WAL growth.
 	s.db.ExecContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)")
-	return nil
+	return written, nil
 }
 
 const (
@@ -1385,6 +1409,23 @@ func (s *DB) delete(ctx context.Context, ids string, args ...any) error {
 		return fmt.Errorf("begin delete: %w", err)
 	}
 	defer tx.Rollback()
+	hours := make(map[int64]bool)
+	if err := deleteSessions(ctx, tx, ids, hours, args...); err != nil {
+		return err
+	}
+	if err := recomputeUsageHours(ctx, tx, hours); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// Also checkpoint when the row is already gone: a previous delete may
+	// have committed while a reader prevented its WAL from being truncated.
+	return truncateWAL(ctx, s.db)
+}
+
+// deleteSessions removes the matching sessions and all of their derived rows.
+func deleteSessions(ctx context.Context, tx *sql.Tx, ids string, hours map[int64]bool, args ...any) error {
 	if err := deleteFriction(ctx, tx, ids, args...); err != nil {
 		return err
 	}
@@ -1392,7 +1433,6 @@ func (s *DB) delete(ctx context.Context, ids string, args ...any) error {
 		return err
 	}
 
-	hours := make(map[int64]bool)
 	if err := collectUsageHours(ctx, tx, "session_id"+ids, hours, args...); err != nil {
 		return err
 	}
@@ -1410,15 +1450,7 @@ func (s *DB) delete(ctx context.Context, ids string, args ...any) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE id"+ids, args...); err != nil {
 		return err
 	}
-	if err := recomputeUsageHours(ctx, tx, hours); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	// Also checkpoint when the row is already gone: a previous delete may
-	// have committed while a reader prevented its WAL from being truncated.
-	return truncateWAL(ctx, s.db)
+	return nil
 }
 
 // agentFilter returns a SQL WHERE clause for matching agent names.

@@ -53,11 +53,17 @@ var teammateSummaryPattern = regexp.MustCompile(`<teammate-message\s+teammate_id
 
 // ExtractStats computes session metrics from entries.
 func ExtractStats(entries []cc.Entry) cass.SessionStats {
+	// Preserve the provider's input count in native session statistics.
+	// Per-request usage normalizes Codex and Gemini separately.
+	return extractStats(entries, ccusage.FromEntries("", entries))
+}
+
+func extractStats(entries []cc.Entry, records []ccusage.Record) cass.SessionStats {
 	var s cass.SessionStats
 	s.ToolBreakdown = make(map[string]int)
 	countSubagentMirrors(entries, &s)
 
-	countTokens(entries, &s)
+	countTokens(records, &s)
 
 	filesRead := make(map[string]bool)
 	filesWritten := make(map[string]bool)
@@ -179,19 +185,9 @@ func ExtractStats(entries []cc.Entry) cass.SessionStats {
 	return s
 }
 
-// countTokens sums the session's token usage into s.
-//
-// The counting goes through [ccusage.FromEntries] so a request Claude Code
-// wrote as several JSONL entries — one per streamed block, each repeating the
-// prompt counts — is counted once. Summing those entries instead roughly
-// doubled the input and cache-read totals of every Claude session.
-//
-// The agent is deliberately empty. FromEntries subtracts the cached tokens
-// Codex and Gemini fold into their input count, and these totals are stored per
-// session as the provider reported them; only the fold and the output estimate
-// are wanted here.
-func countTokens(entries []cc.Entry, s *cass.SessionStats) {
-	for _, r := range ccusage.FromEntries("", entries) {
+// countTokens sums the per-request records into the session statistics.
+func countTokens(records []ccusage.Record, s *cass.SessionStats) {
+	for _, r := range records {
 		s.InputTokens += r.Input
 		s.OutputTokensSnapshot += r.Output
 		s.CacheReads += r.CacheRead
@@ -430,7 +426,9 @@ func buildSparkline(entries []cc.Entry) string {
 		if e.Timestamp.IsZero() {
 			continue
 		}
-		pos := int(e.Timestamp.Sub(first) * time.Duration(buckets) / span)
+		// Multiply the fraction rather than the duration: Unix-nano
+		// spans separated by decades can overflow a time.Duration.
+		pos := int(float64(e.Timestamp.Sub(first)) / float64(span) * buckets)
 		if pos >= buckets {
 			pos = buckets - 1
 		}

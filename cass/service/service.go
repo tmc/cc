@@ -129,6 +129,7 @@ func defaultCollectors() []cass.Collector {
 		&collector.Cursor{},
 		&collector.Pi{},
 		&collector.Seshi{},
+		&collector.OTLP{},
 	}
 }
 
@@ -191,7 +192,7 @@ func (s *Service) Index(ctx context.Context, force bool, extraPaths ...string) (
 	// before walk takes the write lock: one collector's git work overlaps
 	// another's writes.
 	total, err := s.walk(ctx, since, extraPaths, true, attr.attribute, func(batch []cass.Session) (int, error) {
-		return len(batch), s.indexBatch(ctx, attr, batch)
+		return s.indexBatch(ctx, attr, batch)
 	})
 	if err != nil {
 		return total, err
@@ -266,7 +267,12 @@ func (s *Service) walk(ctx context.Context, since time.Time, extraPaths []string
 
 	// Only the seshi collector should walk inside a seshi store.
 	var nativeExtras, seshiExtras []string
+	spools := s.otlpDirs()
 	for _, path := range extraPaths {
+		if spoolForPath(spools, path) != "" {
+			// The OTLP collector already scans its entire configured spool.
+			continue
+		}
 		root, err := seshiStoreRoot(ctx, path)
 		switch {
 		case err != nil:
@@ -600,15 +606,15 @@ func (s *Service) IndexRoots(ctx context.Context, paths []string) (int, error) {
 	}
 
 	groups := map[string]*pathGroup{}
+	spools := s.otlpDirs()
 	for _, path := range paths {
-		root, err := seshiStoreRoot(ctx, path)
-		if err != nil {
-			return 0, err
-		}
 		var col cass.Collector
-		if root != "" {
-			col = &collector.Seshi{}
-			path = root
+		if root := spoolForPath(spools, path); root != "" {
+			col, path = &collector.OTLP{}, root
+		} else if root, err := seshiStoreRoot(ctx, path); err != nil {
+			return 0, err
+		} else if root != "" {
+			col, path = &collector.Seshi{}, root
 		} else {
 			col = collectorForPath(path)
 		}
@@ -623,7 +629,9 @@ func (s *Service) IndexRoots(ctx context.Context, paths []string) (int, error) {
 			g = &pathGroup{collector: col}
 			groups[name] = g
 		}
-		g.paths = append(g.paths, path)
+		if !slices.Contains(g.paths, path) {
+			g.paths = append(g.paths, path)
+		}
 	}
 
 	total := 0
@@ -645,10 +653,11 @@ func (s *Service) IndexRoots(ctx context.Context, paths []string) (int, error) {
 			continue
 		}
 		attr.attribute(batch)
-		if err := s.indexBatch(ctx, attr, batch); err != nil {
+		n, err := s.indexBatch(ctx, attr, batch)
+		if err != nil {
 			return 0, fmt.Errorf("index %s: %w", g.collector.Name(), err)
 		}
-		total += len(batch)
+		total += n
 	}
 
 	return total, nil
@@ -682,13 +691,20 @@ func (s *Service) IndexPaths(ctx context.Context, filePaths []string) (int, erro
 	}
 
 	groups := map[string]*pathGroup{}
+	spools := s.otlpDirs()
 	for _, path := range filePaths {
 		// Map a subagent/workflow-agent transcript back to its parent session
 		// file: those are folded into the parent, never indexed standalone, and
 		// rooting the walk inside subagents/ would index nothing. This makes the
 		// parent's folded agent content refresh when only an agent file changes.
-		path = ParentSessionPath(path)
-		col := collectorForPath(path)
+		var col cass.Collector
+		if root := spoolForPath(spools, path); root != "" {
+			col = &collector.OTLP{}
+			path = root
+		} else {
+			path = ParentSessionPath(path)
+			col = collectorForPath(path)
+		}
 		name := col.Name()
 		g := groups[name]
 		if g == nil {
@@ -699,7 +715,7 @@ func (s *Service) IndexPaths(ctx context.Context, filePaths []string) (int, erro
 			groups[name] = g
 		}
 		switch name {
-		case "antigravity", "cursor", "openclaw":
+		case "antigravity", "cursor", "openclaw", "otlp":
 			g.dirs[path] = struct{}{}
 		default:
 			g.dirs[filepath.Dir(path)] = struct{}{}
@@ -740,10 +756,11 @@ func (s *Service) IndexPaths(ctx context.Context, filePaths []string) (int, erro
 			continue
 		}
 		attr.attribute(batch)
-		if err := s.indexBatch(ctx, attr, batch); err != nil {
+		n, err := s.indexBatch(ctx, attr, batch)
+		if err != nil {
 			return 0, fmt.Errorf("index paths: %w", err)
 		}
-		total += len(batch)
+		total += n
 	}
 
 	return total, nil
@@ -791,6 +808,40 @@ func seshiStoreRoot(ctx context.Context, path string) (string, error) {
 		return "", nil
 	}
 	return det.Paths[0], nil
+}
+
+// A changed spool file can share conversations with every other rotation.
+// Route both the configured path and its resolved spelling to the whole spool.
+func (s *Service) otlpDirs() []string {
+	var dirs []string
+	for _, c := range s.collectors {
+		col, ok := c.(*collector.OTLP)
+		if !ok {
+			continue
+		}
+		dir, err := col.SpoolDir()
+		if err != nil {
+			continue
+		}
+		dirs = append(dirs, dir)
+		if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir {
+			dirs = append(dirs, real)
+		}
+	}
+	return dirs
+}
+
+func spoolForPath(dirs []string, path string) string {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	for _, dir := range dirs {
+		if rel, err := filepath.Rel(dir, path); err == nil && filepath.IsLocal(rel) {
+			return dir
+		}
+	}
+	return ""
 }
 
 func collectorForPath(path string) cass.Collector {
@@ -1060,11 +1111,12 @@ func (s *Service) Close() error {
 
 // indexBatch writes an attributed batch. Store.BatchIndex redacts the stored
 // copy, so attribution can resolve the collector's original filesystem paths.
-func (s *Service) indexBatch(ctx context.Context, attr *repoAttributor, batch []cass.Session) error {
-	if err := s.store.BatchIndex(ctx, batch); err != nil {
-		return err
+func (s *Service) indexBatch(ctx context.Context, attr *repoAttributor, batch []cass.Session) (int, error) {
+	n, err := s.store.IndexSessions(ctx, batch)
+	if err != nil {
+		return 0, err
 	}
-	return attr.flush(ctx, s.store)
+	return n, attr.flush(ctx, s.store)
 }
 
 // UsageByHour returns per-UTC-hour token usage for the filter.
