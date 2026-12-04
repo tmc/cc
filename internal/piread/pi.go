@@ -321,6 +321,21 @@ func readHeader(path string) (piSessionHeader, string, error) {
 	return header, version, nil
 }
 
+// DecodeRecord normalizes a single pi JSONL record for display. The session
+// header and control records keep their types and occupy their own ordinals.
+func DecodeRecord(raw []byte) (ccmodel.Entry, error) {
+	var pe piEntry
+	if err := json.Unmarshal(raw, &pe); err != nil {
+		return ccmodel.Entry{}, err
+	}
+	if pe.Type == "message" && pe.Message != nil {
+		if entry, ok := piMessageEntry("", piSessionHeader{}, "", pe); ok {
+			return entry, nil
+		}
+	}
+	return ccmodel.Entry{Type: pe.Type, Source: "pi"}, nil
+}
+
 func piMessageEntry(sessionID string, header piSessionHeader, version string, pe piEntry) (ccmodel.Entry, bool) {
 	msg := pe.Message
 	blocks := piBlocks(msg)

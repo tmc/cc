@@ -13,6 +13,7 @@
 //	detect     Detect installed AI coding agents.
 //	index      Index sessions from detected agents.
 //	search     Search indexed sessions.
+//	show       Read a range of numbered session entries.
 //	resume     Search and resume a session interactively.
 //	goals      List goal-mode objectives.
 //	skills     Look up which sessions used a skill.
@@ -64,6 +65,10 @@
 //	cass search --git-common-dir /path/to/repo "retry policy"
 //	cass search -snippet 64 "retry policy"
 //	cass search -render "retry policy"
+//
+// Read entry 20 and the two entries on either side. Entry numbers start at zero.
+//
+//	cass show SESSION_ID -around 20 -context 2
 //
 // Report token utilization across every indexed harness:
 //

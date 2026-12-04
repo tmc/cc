@@ -105,115 +105,134 @@ func ReadFile(ctx context.Context, path string) ([]ccmodel.Entry, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		ts := parseTime(m.Timestamp)
-		switch m.Type {
-		case "user":
-			text := extractContentText(m.Content)
-			if text == "" {
-				continue
-			}
-			msgContent, _ := json.Marshal([]ccmodel.ContentBlock{{Type: "text", Text: text}})
-			entries = append(entries, ccmodel.Entry{
-				Type:      "user",
-				SessionID: sid,
-				UUID:      m.ID,
-				Timestamp: ts,
-				CWD:       cwd,
-				Source:    "gemini",
-				Message: &ccmodel.Message{
-					ID:      m.ID,
-					Role:    "user",
-					Content: msgContent,
-				},
-			})
+		entries = m.appendEntries(entries, sid, cwd)
+	}
+	return entries, nil
+}
 
-		case "gemini":
-			var blocks []ccmodel.ContentBlock
-			for _, th := range m.Thoughts {
-				tText := strings.TrimSpace(th.Description)
-				if th.Subject != "" && tText != "" {
-					tText = th.Subject + ": " + tText
-				} else if th.Subject != "" {
-					tText = th.Subject
-				}
-				if tText != "" {
-					blocks = append(blocks, ccmodel.ContentBlock{
-						Type: "thinking",
-						Text: tText,
-					})
-				}
+// DecodeMessage normalizes one element of a chat's messages array. A tool
+// result in an assistant message produces a second, user-role entry.
+func DecodeMessage(raw json.RawMessage) ([]ccmodel.Entry, error) {
+	var m chatMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	entries := m.appendEntries(nil, "", "")
+	if len(entries) == 0 {
+		entries = []ccmodel.Entry{{Type: m.Type, Source: "gemini"}}
+	}
+	return entries, nil
+}
+
+func (m chatMessage) appendEntries(entries []ccmodel.Entry, sid, cwd string) []ccmodel.Entry {
+	ts := parseTime(m.Timestamp)
+	switch m.Type {
+	case "user":
+		text := extractContentText(m.Content)
+		if text == "" {
+			return entries
+		}
+		msgContent, _ := json.Marshal([]ccmodel.ContentBlock{{Type: "text", Text: text}})
+		entries = append(entries, ccmodel.Entry{
+			Type:      "user",
+			SessionID: sid,
+			UUID:      m.ID,
+			Timestamp: ts,
+			CWD:       cwd,
+			Source:    "gemini",
+			Message: &ccmodel.Message{
+				ID:      m.ID,
+				Role:    "user",
+				Content: msgContent,
+			},
+		})
+
+	case "gemini":
+		var blocks []ccmodel.ContentBlock
+		for _, th := range m.Thoughts {
+			tText := strings.TrimSpace(th.Description)
+			if th.Subject != "" && tText != "" {
+				tText = th.Subject + ": " + tText
+			} else if th.Subject != "" {
+				tText = th.Subject
 			}
-			if text := extractContentText(m.Content); text != "" {
+			if tText != "" {
 				blocks = append(blocks, ccmodel.ContentBlock{
-					Type: "text",
-					Text: text,
-				})
-			}
-			var resultBlocks []ccmodel.ContentBlock
-			for i, tc := range m.ToolCalls {
-				tcID := tc.ID
-				if tcID == "" {
-					tcID = fmt.Sprintf("gemini-tc-%d", i)
-				}
-				blocks = append(blocks, ccmodel.ContentBlock{
-					Type:  "tool_use",
-					ID:    tcID,
-					Name:  normalizeToolName(tc.Name),
-					Input: tc.Args,
-				})
-				if len(tc.Result) > 0 {
-					resultBlocks = append(resultBlocks, ccmodel.ContentBlock{
-						Type:      "tool_result",
-						ToolUseID: tcID,
-						Content:   extractToolResultText(tc.Result),
-						IsError:   tc.Status == "error",
-					})
-				}
-			}
-			if len(blocks) == 0 {
-				continue
-			}
-			msgContent, _ := json.Marshal(blocks)
-			var usage *ccmodel.Usage
-			if m.Tokens.Input > 0 || m.Tokens.Output > 0 || m.Tokens.Cached > 0 || m.Tokens.Thoughts > 0 {
-				usage = &ccmodel.Usage{
-					InputTokens:          m.Tokens.Input,
-					OutputTokens:         m.Tokens.Output + m.Tokens.Thoughts,
-					CacheReadInputTokens: m.Tokens.Cached,
-				}
-			}
-			entries = append(entries, ccmodel.Entry{
-				Type:      "assistant",
-				SessionID: sid,
-				UUID:      m.ID,
-				Timestamp: ts,
-				CWD:       cwd,
-				Source:    "gemini",
-				Message: &ccmodel.Message{
-					ID:      m.ID,
-					Role:    "assistant",
-					Content: msgContent,
-					Model:   m.Model,
-					Usage:   usage,
-				},
-			})
-			if len(resultBlocks) > 0 {
-				resContent, _ := json.Marshal(resultBlocks)
-				entries = append(entries, ccmodel.Entry{
-					Type:      "user",
-					SessionID: sid,
-					Timestamp: ts,
-					CWD:       cwd,
-					Source:    "gemini",
-					Message: &ccmodel.Message{
-						Role:    "user",
-						Content: resContent,
-					},
+					Type: "thinking",
+					Text: tText,
 				})
 			}
 		}
+		if text := extractContentText(m.Content); text != "" {
+			blocks = append(blocks, ccmodel.ContentBlock{
+				Type: "text",
+				Text: text,
+			})
+		}
+		var resultBlocks []ccmodel.ContentBlock
+		for i, tc := range m.ToolCalls {
+			tcID := tc.ID
+			if tcID == "" {
+				tcID = fmt.Sprintf("gemini-tc-%d", i)
+			}
+			blocks = append(blocks, ccmodel.ContentBlock{
+				Type:  "tool_use",
+				ID:    tcID,
+				Name:  normalizeToolName(tc.Name),
+				Input: tc.Args,
+			})
+			if len(tc.Result) > 0 {
+				resultBlocks = append(resultBlocks, ccmodel.ContentBlock{
+					Type:      "tool_result",
+					ToolUseID: tcID,
+					Content:   extractToolResultText(tc.Result),
+					IsError:   tc.Status == "error",
+				})
+			}
+		}
+		if len(blocks) == 0 {
+			return entries
+		}
+		msgContent, _ := json.Marshal(blocks)
+		var usage *ccmodel.Usage
+		if m.Tokens.Input > 0 || m.Tokens.Output > 0 || m.Tokens.Cached > 0 || m.Tokens.Thoughts > 0 {
+			usage = &ccmodel.Usage{
+				InputTokens:          m.Tokens.Input,
+				OutputTokens:         m.Tokens.Output + m.Tokens.Thoughts,
+				CacheReadInputTokens: m.Tokens.Cached,
+			}
+		}
+		entries = append(entries, ccmodel.Entry{
+			Type:      "assistant",
+			SessionID: sid,
+			UUID:      m.ID,
+			Timestamp: ts,
+			CWD:       cwd,
+			Source:    "gemini",
+			Message: &ccmodel.Message{
+				ID:      m.ID,
+				Role:    "assistant",
+				Content: msgContent,
+				Model:   m.Model,
+				Usage:   usage,
+			},
+		})
+		if len(resultBlocks) > 0 {
+			resContent, _ := json.Marshal(resultBlocks)
+			entries = append(entries, ccmodel.Entry{
+				Type:      "user",
+				SessionID: sid,
+				Timestamp: ts,
+				CWD:       cwd,
+				Source:    "gemini",
+				Message: &ccmodel.Message{
+					Role:    "user",
+					Content: resContent,
+				},
+			})
+		}
 	}
-	return entries, nil
+	return entries
 }
 
 func normalizeToolName(name string) string {

@@ -1,0 +1,3 @@
+0	system session_meta
+1	› Summarize this small sample repository.
+2	• This fixture is intentionally small and generic. It exercises reader parsing without storing private transcripts.

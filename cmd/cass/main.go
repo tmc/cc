@@ -49,6 +49,7 @@ func run() error {
 		fmt.Fprintln(os.Stderr, "  index      index sessions from detected agents")
 		fmt.Fprintln(os.Stderr, "  backfill-artifacts  backfill artifact publication events from Claude transcripts")
 		fmt.Fprintln(os.Stderr, "  search     search indexed sessions")
+		fmt.Fprintln(os.Stderr, "  show       read a range of numbered session entries")
 		fmt.Fprintln(os.Stderr, "  resume     search and resume a session interactively")
 		fmt.Fprintln(os.Stderr, "  goals      list goal-mode objectives")
 		fmt.Fprintln(os.Stderr, "  skills     look up which sessions used a skill")
@@ -81,8 +82,9 @@ func run() error {
 	}
 
 	svc, err := service.New(service.Config{
-		DBPath: *dbPath,
-		Logger: logger,
+		DBPath:   *dbPath,
+		Logger:   logger,
+		ReadOnly: cmd == "show",
 	})
 	if err != nil {
 		return fmt.Errorf("init: %w", err)
@@ -94,6 +96,8 @@ func run() error {
 		return runIndex(ctx, svc, args[1:], *jsonOutput)
 	case "search":
 		return runSearch(ctx, svc, args[1:], *jsonOutput)
+	case "show":
+		return runShow(ctx, svc, args[1:], os.Stdout)
 	case "resume":
 		return runResume(ctx, svc, args[1:])
 	case "goals":

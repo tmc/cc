@@ -217,7 +217,7 @@ func readTranscriptFile(ctx context.Context, path, sessionID, sessionDir string)
 	}
 
 	var entries []ccmodel.Entry
-	var pendingToolCalls []pendingToolCall
+	var decoder StepDecoder
 	sessionID = antigravitySessionID(sessionID)
 
 	for stepNumber, step := range steps {
@@ -239,149 +239,174 @@ func readTranscriptFile(ctx context.Context, path, sessionID, sessionDir string)
 			})
 		}
 
-		if len(pendingToolCalls) > 0 && isToolResultStep(step.Type, pendingToolCalls[0].name) {
-			tc := pendingToolCalls[0]
-			pendingToolCalls = pendingToolCalls[1:]
-			e := antigravityToolResult(sessionID, cwd, parsedTime, tc.id, step.Content)
-			if normalizeToolName(tc.name) == "AskUserQuestion" {
-				if res := parseAskAnswers(tc.questions, step.Content); res != nil {
-					e.ToolUseResult = res
-				}
-			}
-			entries = append(entries, e)
-			continue
-		}
-
-		switch strings.ToUpper(step.Type) {
-		case "USER_INPUT":
-			msgContent, _ := json.Marshal([]ccmodel.ContentBlock{
-				{
-					Type: "text",
-					Text: step.Content,
-				},
-			})
-			entries = append(entries, ccmodel.Entry{
-				Type:      "user",
-				SessionID: sessionID,
-				Timestamp: parsedTime,
-				Source:    "antigravity",
-				CWD:       cwd,
-				Message: &ccmodel.Message{
-					Role:    "user",
-					Content: msgContent,
-				},
-			})
-
-		case "PLANNER_RESPONSE":
-			var blocks []ccmodel.ContentBlock
-			if step.Thinking != "" {
-				blocks = append(blocks, ccmodel.ContentBlock{
-					Type: "thinking",
-					Text: step.Thinking,
-				})
-			}
-			if step.Content != "" {
-				blocks = append(blocks, ccmodel.ContentBlock{
-					Type: "text",
-					Text: step.Content,
-				})
-			}
-			if len(step.ToolCalls) > 0 {
-				pendingToolCalls = pendingToolCalls[:0]
-			}
-			for i, tc := range step.ToolCalls {
-				toolUseID := fmt.Sprintf("ag-tc-%d-%d", stepNumber, i)
-				pendingToolCalls = append(pendingToolCalls, pendingToolCall{
-					id:        toolUseID,
-					name:      tc.Name,
-					questions: askQuestions(tc.Args),
-				})
-				blocks = append(blocks, ccmodel.ContentBlock{
-					Type:  "tool_use",
-					ID:    toolUseID,
-					Name:  normalizeToolName(tc.Name),
-					Input: cleanArgs(tc.Args),
-				})
-			}
-			msgContent, _ := json.Marshal(blocks)
-			var usage *ccmodel.Usage
-			if step.InputTokens > 0 || step.CacheReadTokens > 0 || step.OutputTokens > 0 {
-				usage = &ccmodel.Usage{
-					InputTokens:          step.InputTokens,
-					CacheReadInputTokens: step.CacheReadTokens,
-					OutputTokens:         step.OutputTokens,
-				}
-			}
-			entries = append(entries, ccmodel.Entry{
-				Type:      "assistant",
-				SessionID: sessionID,
-				Timestamp: parsedTime,
-				Source:    "antigravity",
-				CWD:       cwd,
-				Message: &ccmodel.Message{
-					Role:    "assistant",
-					Content: msgContent,
-					Model:   step.Model,
-					Usage:   usage,
-				},
-			})
-
-		case "COMPACTION", "COMPACTION_BOUNDARY":
-			if step.Content != "" {
-				entries = append(entries, ccmodel.Entry{
-					Type:      "system",
-					Subtype:   "compact_boundary",
-					SessionID: sessionID,
-					Timestamp: parsedTime,
-					Source:    "antigravity",
-					IsMeta:    true,
-					Content:   step.Content,
-					CWD:       cwd,
-				})
-			}
-
-		case "ERROR_MESSAGE":
-			// API errors surface as visible entries, matching how the other
-			// readers normalize them (see ccmodel.Entry.IsAPIErrorMessage).
-			txt := step.Content
-			if txt == "" && step.Error != "" {
-				txt = "Error: " + step.Error
-			}
-			if txt != "" {
-				content, _ := json.Marshal([]ccmodel.ContentBlock{{Type: "text", Text: txt}})
-				entries = append(entries, ccmodel.Entry{
-					Type:              "assistant",
-					Subtype:           "error_message",
-					SessionID:         sessionID,
-					Timestamp:         parsedTime,
-					Source:            "antigravity",
-					IsAPIErrorMessage: true,
-					CWD:               cwd,
-					Message: &ccmodel.Message{
-						Role:    "assistant",
-						Content: content,
-					},
-				})
-			}
-
-		default:
-			// CONVERSATION_HISTORY, SYSTEM_MESSAGE, etc.
-			if step.Content != "" {
-				entries = append(entries, ccmodel.Entry{
-					Type:      "system",
-					Subtype:   strings.ToLower(step.Type),
-					SessionID: sessionID,
-					Timestamp: parsedTime,
-					Source:    "antigravity",
-					IsMeta:    true,
-					Content:   step.Content,
-					CWD:       cwd,
-				})
-			}
+		if entry, ok := decoder.entry(stepNumber, step, sessionID, cwd); ok {
+			entries = append(entries, entry)
 		}
 	}
-
 	return entries, nil
+}
+
+// A StepDecoder normalizes Antigravity log records in file order, pairing
+// results with earlier calls. Its zero value starts a new log.
+type StepDecoder struct {
+	pending []pendingToolCall
+}
+
+// Decode normalizes one JSON step at the given zero-based source ordinal.
+// A step without displayable content retains its original type.
+func (d *StepDecoder) Decode(seq int, raw []byte) (ccmodel.Entry, error) {
+	var step agStep
+	if err := json.Unmarshal(raw, &step); err != nil {
+		return ccmodel.Entry{}, err
+	}
+	if entry, ok := d.entry(seq, step, "", ""); ok {
+		return entry, nil
+	}
+	return ccmodel.Entry{Type: step.Type, Source: "antigravity"}, nil
+}
+
+func (d *StepDecoder) entry(stepNumber int, step agStep, sessionID, cwd string) (ccmodel.Entry, bool) {
+	parsedTime := parseTime(step.CreatedAt)
+	if len(d.pending) > 0 && isToolResultStep(step.Type, d.pending[0].name) {
+		tc := d.pending[0]
+		d.pending = d.pending[1:]
+		e := antigravityToolResult(sessionID, cwd, parsedTime, tc.id, step.Content)
+		if normalizeToolName(tc.name) == "AskUserQuestion" {
+			if res := parseAskAnswers(tc.questions, step.Content); res != nil {
+				e.ToolUseResult = res
+			}
+		}
+		return e, true
+	}
+
+	switch strings.ToUpper(step.Type) {
+	case "USER_INPUT":
+		msgContent, _ := json.Marshal([]ccmodel.ContentBlock{
+			{
+				Type: "text",
+				Text: step.Content,
+			},
+		})
+		return ccmodel.Entry{
+			Type:      "user",
+			SessionID: sessionID,
+			Timestamp: parsedTime,
+			Source:    "antigravity",
+			CWD:       cwd,
+			Message: &ccmodel.Message{
+				Role:    "user",
+				Content: msgContent,
+			},
+		}, true
+
+	case "PLANNER_RESPONSE":
+		var blocks []ccmodel.ContentBlock
+		if step.Thinking != "" {
+			blocks = append(blocks, ccmodel.ContentBlock{
+				Type: "thinking",
+				Text: step.Thinking,
+			})
+		}
+		if step.Content != "" {
+			blocks = append(blocks, ccmodel.ContentBlock{
+				Type: "text",
+				Text: step.Content,
+			})
+		}
+		if len(step.ToolCalls) > 0 {
+			d.pending = d.pending[:0]
+		}
+		for i, tc := range step.ToolCalls {
+			toolUseID := fmt.Sprintf("ag-tc-%d-%d", stepNumber, i)
+			d.pending = append(d.pending, pendingToolCall{
+				id:        toolUseID,
+				name:      tc.Name,
+				questions: askQuestions(tc.Args),
+			})
+			blocks = append(blocks, ccmodel.ContentBlock{
+				Type:  "tool_use",
+				ID:    toolUseID,
+				Name:  normalizeToolName(tc.Name),
+				Input: cleanArgs(tc.Args),
+			})
+		}
+		msgContent, _ := json.Marshal(blocks)
+		var usage *ccmodel.Usage
+		if step.InputTokens > 0 || step.CacheReadTokens > 0 || step.OutputTokens > 0 {
+			usage = &ccmodel.Usage{
+				InputTokens:          step.InputTokens,
+				CacheReadInputTokens: step.CacheReadTokens,
+				OutputTokens:         step.OutputTokens,
+			}
+		}
+		return ccmodel.Entry{
+			Type:      "assistant",
+			SessionID: sessionID,
+			Timestamp: parsedTime,
+			Source:    "antigravity",
+			CWD:       cwd,
+			Message: &ccmodel.Message{
+				Role:    "assistant",
+				Content: msgContent,
+				Model:   step.Model,
+				Usage:   usage,
+			},
+		}, true
+
+	case "COMPACTION", "COMPACTION_BOUNDARY":
+		if step.Content != "" {
+			return ccmodel.Entry{
+				Type:      "system",
+				Subtype:   "compact_boundary",
+				SessionID: sessionID,
+				Timestamp: parsedTime,
+				Source:    "antigravity",
+				IsMeta:    true,
+				Content:   step.Content,
+				CWD:       cwd,
+			}, true
+		}
+
+	case "ERROR_MESSAGE":
+		// API errors surface as visible entries, matching how the other
+		// readers normalize them (see ccmodel.Entry.IsAPIErrorMessage).
+		txt := step.Content
+		if txt == "" && step.Error != "" {
+			txt = "Error: " + step.Error
+		}
+		if txt != "" {
+			content, _ := json.Marshal([]ccmodel.ContentBlock{{Type: "text", Text: txt}})
+			return ccmodel.Entry{
+				Type:              "assistant",
+				Subtype:           "error_message",
+				SessionID:         sessionID,
+				Timestamp:         parsedTime,
+				Source:            "antigravity",
+				IsAPIErrorMessage: true,
+				CWD:               cwd,
+				Message: &ccmodel.Message{
+					Role:    "assistant",
+					Content: content,
+				},
+			}, true
+		}
+
+	default:
+		// CONVERSATION_HISTORY, SYSTEM_MESSAGE, etc.
+		if step.Content != "" {
+			return ccmodel.Entry{
+				Type:      "system",
+				Subtype:   strings.ToLower(step.Type),
+				SessionID: sessionID,
+				Timestamp: parsedTime,
+				Source:    "antigravity",
+				IsMeta:    true,
+				Content:   step.Content,
+				CWD:       cwd,
+			}, true
+		}
+	}
+	return ccmodel.Entry{}, false
 }
 
 func readFullSteps(ctx context.Context, path string) (map[string][]agStep, error) {
