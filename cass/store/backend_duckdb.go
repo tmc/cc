@@ -71,8 +71,6 @@ func openDuckDB(cfg BackendConfig) (Backend, error) {
 }
 
 func (b *duckBackend) migrate() error {
-	// DuckDB uses PRAGMA CREATE INDEX ... USING fts for full-text search.
-	// The base table is a standard columnar table; FTS is a secondary index.
 	schema := `
 		CREATE TABLE IF NOT EXISTS sessions (
 			id VARCHAR PRIMARY KEY,
@@ -110,20 +108,9 @@ func (b *duckBackend) migrate() error {
 		return fmt.Errorf("create table: %w", err)
 	}
 
-	// PRAGMA CREATE INDEX with fts builds the inverted index.
-	// stem_language: 'english' enables Porter stemmer.
-	// This index is stored alongside the DuckDB table and is significantly
-	// more compact than SQLite's FTS5 posting lists.
-	ftsCreate := `
-		PRAGMA CREATE INDEX fts_idx ON sessions
-		USING fts(title, content, agent)
-		WITH (stem_language='english', stopwords='english');
-	`
-	if _, err := b.db.Exec(ftsCreate); err != nil {
-		// Index may already exist on reconnect; treat as non-fatal.
-		if !strings.Contains(err.Error(), "already exists") {
-			return fmt.Errorf("create fts index: %w", err)
-		}
+	_, err := b.db.Exec(`PRAGMA create_fts_index('sessions', 'id', 'title', 'content', 'agent')`)
+	if err != nil && !strings.Contains(err.Error(), "already exists") {
+		return fmt.Errorf("create fts index: %w", err)
 	}
 	return nil
 }
@@ -188,6 +175,12 @@ func (b *duckBackend) BatchIndex(ctx context.Context, sessions []cass.Session) e
 			return fmt.Errorf("insert %s: %w", sess.ID, err)
 		}
 	}
+	// DuckDB snapshots the indexed text when create_fts_index runs.
+	if len(sessions) > 0 {
+		if _, err := tx.ExecContext(ctx, `PRAGMA create_fts_index('sessions', 'id', 'title', 'content', 'agent', overwrite=1)`); err != nil {
+			return fmt.Errorf("refresh fts index: %w", err)
+		}
+	}
 	return tx.Commit()
 }
 
@@ -202,7 +195,7 @@ func (b *duckBackend) Search(ctx context.Context, req cass.SearchRequest) (*cass
 	if req.Query != "" {
 		// DuckDB FTS uses match_bm25() which returns a relevance score.
 		// We filter to non-NULL rows (no match → NULL).
-		where = append(where, "match_bm25(id, ?) IS NOT NULL")
+		where = append(where, "fts_main_sessions.match_bm25(id, ?) IS NOT NULL")
 		args = append(args, req.Query)
 	}
 	if req.Filters.Agent != "" {
@@ -251,8 +244,7 @@ func (b *duckBackend) Search(ctx context.Context, req cass.SearchRequest) (*cass
 	switch sort {
 	case cass.SortRelevance:
 		if req.Query != "" {
-			orderClause = "ORDER BY match_bm25(id, ?) DESC"
-			args = append(args, req.Query) // second bind for ORDER BY
+			orderClause = "ORDER BY score DESC"
 		} else {
 			orderClause = "ORDER BY ended_at DESC"
 		}
@@ -267,7 +259,7 @@ func (b *duckBackend) Search(ctx context.Context, req cass.SearchRequest) (*cass
 	query := fmt.Sprintf(`
 		SELECT id, agent, title,
 			substr(content, 1, ?) as snip,
-			COALESCE(match_bm25(id, ?), 0.0) as score,
+			COALESCE(fts_main_sessions.match_bm25(id, ?), 0.0) as score,
 			workspace, source_path, started_at, ended_at,
 			tool_calls, turns, input_tokens, output_tokens,
 			files_edited, lines_written, duration_secs,
@@ -328,9 +320,8 @@ func (b *duckBackend) Search(ctx context.Context, req cass.SearchRequest) (*cass
 
 	// Count total.
 	var total int
-	countArgs := args[:len(args)-0] // don't include LIMIT/OFFSET (not added yet)
 	countQuery := fmt.Sprintf(`SELECT count(*) FROM sessions %s`, whereClause)
-	if err := b.db.QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+	if err := b.db.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
 		total = len(hits)
 	}
 
