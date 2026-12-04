@@ -156,8 +156,17 @@ func (b *duckBackend) BatchIndex(ctx context.Context, sessions []cass.Session) e
 	}
 	defer stmt.Close()
 
+	// An upsert in this DuckDB version can silently lose a key that the
+	// same transaction deleted. Write only the last copy of each session.
+	last := make(map[string]int, len(sessions))
+	for i, sess := range sessions {
+		last[sess.ID] = i
+	}
 	now := time.Now().Unix()
-	for _, sess := range sessions {
+	for i, sess := range sessions {
+		if last[sess.ID] != i {
+			continue
+		}
 		sess.Goals = normalizeGoals(sess.Goals)
 		content := buildContentCapped(sess, b.maxFTSBytes)
 		statsJSON, _ := json.Marshal(sess.Stats)

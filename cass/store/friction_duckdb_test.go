@@ -106,3 +106,35 @@ func TestDuckDBFriction(t *testing.T) {
 		t.Errorf("search after friction refresh = %+v", result)
 	}
 }
+
+func TestDuckDBFrictionDuplicateIDs(t *testing.T) {
+	ctx := t.Context()
+	db, err := NewWithConfig(BackendConfig{Kind: BackendDuckDB, Path: filepath.Join(t.TempDir(), "friction.duckdb")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	s := cass.Session{ID: "repeat", Agent: "synthetic", Friction: []ccfriction.Event{{Kind: "failed"}}}
+	if err := db.BatchIndex(ctx, []cass.Session{s}); err != nil {
+		t.Fatal(err)
+	}
+	empty := s
+	empty.Friction = []ccfriction.Event{}
+	s.Friction = []ccfriction.Event{{Kind: "ok"}, {Kind: "denied"}}
+	if err := db.BatchIndex(ctx, []cass.Session{empty, s}); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	if err := db.Friction(ctx, s.ID, func(session cass.FrictionSession) error {
+		for _, event := range session.Events {
+			got = append(got, event.Kind)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"ok", "denied"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
