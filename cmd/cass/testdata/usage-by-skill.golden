@@ -1,0 +1,6 @@
+API list-price equivalent (USD) before 2026-12-05T00:00:00Z
+USD        priced tokens  unpriced tokens  unpriced requests  requests  skill
+0.0003864  112            25               2                  2         ["alpha","beta"]
+0.0006     200            0                0                  1         ["unlinked"]
+unpriced   0              17               2                  2         unlinked
+0.0009864  312            42               4                  5         total

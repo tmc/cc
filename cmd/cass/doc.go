@@ -94,6 +94,9 @@
 //	cass usage calendar -since 52w
 //	cass usage daily -bucket week -cumulative -by agent
 //	cass usage sessions -since 1w -n 10
+//	cass usage -unit usd -since 30d
+//	cass usage -by skill
+//	cass usage sessions -by workflow
 //	cass usage -check stats-cache
 //
 // # Usage
@@ -115,6 +118,21 @@
 // Common flags: -since (Nw, Nd, or 0 for all time), -until, -unit
 // (total, context, output, input, cost), -agent, -repo, -model, -tz,
 // -no-sidechain, -n, -week-start, -session, and -format json.
+//
+// Use -unit usd to price the requests in the window, or -by goal, workflow,
+// or skill to break down the same USD total. Each dollar figure is the API
+// list-price equivalent of the priced tokens. Counts alongside it identify
+// uncovered tokens and requests. Each request uses its indexed timestamp,
+// which falls back to the session start when available. Requests with an
+// unknown model or a date outside the catalog contribute only to the unpriced
+// counts. A cache write of unknown duration can leave a request partly priced.
+// The cost unit still uses relative weights.
+//
+// A goal or workflow row names its parent session and objective or run ID.
+// Skill rows use skill names without plugin prefixes, counting selected and
+// loaded skills. A session with multiple links appears once under their
+// combined names. Sessions without a link appear under unlinked. The report
+// lists every group and the total for the window.
 //
 // The sessions view divides by the whole window, so -session narrows which
 // rows print without changing the denominator: it answers what fraction of

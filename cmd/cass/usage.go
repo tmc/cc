@@ -38,7 +38,7 @@ func runUsage(ctx context.Context, svc *service.Service, args []string, jsonOut 
 	fs := flag.NewFlagSet("usage", flag.ContinueOnError)
 	since := fs.String("since", "12w", "window length (Nw, Nd, or 0 for all time)")
 	until := fs.String("until", "", "end of the window (YYYY-MM-DD, default the last complete day)")
-	unit := fs.String("unit", "total", "unit of utilization: "+strings.Join(ccusage.Units, "|"))
+	unit := fs.String("unit", "total", "unit of utilization: "+strings.Join(ccusage.Units, "|")+"|usd")
 	agent := fs.String("agent", "", "restrict to one harness (claude-code, codex-cli, ...)")
 	repo := fs.String("repo", "", "restrict to one repository, by git common dir or name")
 	model := fs.String("model", "", "restrict to one model")
@@ -47,7 +47,7 @@ func runUsage(ctx context.Context, svc *service.Service, args []string, jsonOut 
 	n := fs.Int("n", 20, "rows to print in a ranked view")
 	bucket := fs.String("bucket", "day", "daily view bucket: day or week")
 	cumulative := fs.Bool("cumulative", false, "daily view shows a running total")
-	by := fs.String("by", "", "daily view split: agent, model, or repo")
+	by := fs.String("by", "", "spend group (goal, workflow, skill) or daily token split (agent, model, repo)")
 	weekStart := fs.String("week-start", "mon", "first weekday of a calendar column: mon or sun")
 	format := fs.String("format", "", "output format: text or json")
 	session := fs.String("session", "", "sessions view: show only this session id (prefix match)")
@@ -70,7 +70,12 @@ func runUsage(ctx context.Context, svc *service.Service, args []string, jsonOut 
 			return err
 		}
 	}
+	outcome := *by == "goal" || *by == "workflow" || *by == "skill"
+	usd := outcome || *unit == "usd"
 	if *check != "" {
+		if usd {
+			return fmt.Errorf("stats-cache records tokens only")
+		}
 		if *check != "stats-cache" {
 			return fmt.Errorf("unknown -check %q", *check)
 		}
@@ -79,8 +84,25 @@ func runUsage(ctx context.Context, svc *service.Service, args []string, jsonOut 
 	if !contains(usageViews, view) {
 		return fmt.Errorf("unknown view %q; want one of %s", view, strings.Join(usageViews, ", "))
 	}
-	if !contains(ccusage.Units, *unit) {
-		return fmt.Errorf("unknown -unit %q; want one of %s", *unit, strings.Join(ccusage.Units, ", "))
+	if *unit != "usd" && !contains(ccusage.Units, *unit) {
+		return fmt.Errorf("unknown -unit %q; want one of %s, usd", *unit, strings.Join(ccusage.Units, ", "))
+	}
+	if *by != "" && !outcome && view != "daily" {
+		return fmt.Errorf("unknown -by %q; want goal, workflow, or skill", *by)
+	}
+	if usd {
+		if len(rest) > 0 && (view != "sessions" || !outcome) {
+			return fmt.Errorf("use cass usage -unit usd or cass usage -by goal|workflow|skill")
+		}
+		if *unit != "total" && *unit != "usd" {
+			return fmt.Errorf("outcome groups report USD and token counts")
+		}
+		if *session != "" {
+			return fmt.Errorf("-session only filters rows in the sessions token view")
+		}
+		if *format != "" && *format != "text" && *format != "json" {
+			return fmt.Errorf("unknown -format %q; want text or json", *format)
+		}
 	}
 
 	loc, err := zone(*tz)
@@ -90,6 +112,9 @@ func runUsage(ctx context.Context, svc *service.Service, args []string, jsonOut 
 	days, err := parseSince(*since)
 	if err != nil {
 		return err
+	}
+	if usd && days < 0 {
+		return fmt.Errorf("negative usage window %q", *since)
 	}
 	end := time.Now()
 	if *until != "" {
@@ -139,6 +164,15 @@ func runUsage(ctx context.Context, svc *service.Service, args []string, jsonOut 
 			opts.window.Start = opts.window.Start.AddDate(0, 0, -back)
 		}
 		opts.filter.After, opts.filter.Before = opts.window.Start.UTC(), opts.window.End.UTC()
+	}
+	if usd {
+		if days == 0 && *until != "" {
+			opts.filter.Before = end.UTC()
+		}
+		if err := warnBackfill(ctx, svc, opts.window); err != nil {
+			return err
+		}
+		return runOutcomeUsage(ctx, svc, opts)
 	}
 	hours, err := svc.UsageByHour(ctx, opts.filter)
 	if err != nil {
