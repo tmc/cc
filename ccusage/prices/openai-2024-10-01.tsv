@@ -1,0 +1,5 @@
+https://openai.com/index/api-prompt-caching/
+openai 2024-10-01 2026-12-04
+model	max_context	input	cache_read	output
+gpt-4o-2024-08-06	-	$2.50	$1.25	$10.00
+gpt-4o-mini-2024-07-18	-	$0.15	$0.075	$0.60

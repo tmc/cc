@@ -1,0 +1,7 @@
+https://aistudio.google.com/docs/pricing.md
+google 2026-12-04 2026-12-04
+model	max_context	input	output	cache_read
+gemini-4-carbon	-	$4.00	$20.00	$0.20
+gemini-4-neon	-	$3.00	$15.00	$0.15
+gemini-4-hydrogen	-	$1.50	$7.50	$0.075
+gemini-4-argon	-	$4.00	$20.00	$0.20

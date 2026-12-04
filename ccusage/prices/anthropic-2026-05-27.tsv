@@ -1,0 +1,7 @@
+https://www-cdn.anthropic.com/files/4zrzovbb/website/3684c2faafb97418665782cea0001f439f74b1d2.pdf
+anthropic 2026-05-27 2026-12-04
+model	max_context	input	output	cache_write_5m	cache_write_1h	cache_read
+claude-opus-4-8	-	$5.00	$25.00	$6.25	$10.00	$0.50
+claude-opus-4-7	-	$5.00	$25.00	$6.25	$10.00	$0.50
+claude-opus-4-6	-	$5.00	$25.00	$6.25	$10.00	$0.50
+claude-sonnet-4-6	-	$3.00	$15.00	$3.75	$6.00	$0.30

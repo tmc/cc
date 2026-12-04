@@ -1,0 +1,4 @@
+https://openai.com/index/introducing-gpt-5-2/
+openai 2025-12-11 2026-12-04
+model	max_context	input	cache_read	output
+gpt-5.2,gpt-5.2-chat-latest	-	$1.75	$0.175	$14
