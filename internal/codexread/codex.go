@@ -9,7 +9,9 @@
 package codexread
 
 import (
+	"cmp"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -197,6 +199,7 @@ func decodeCodexTurnContext(env codexEnvelope) (ccmodel.Entry, bool) {
 func decodeCodexResponseItem(env codexEnvelope) (ccmodel.Entry, bool) {
 	var payload struct {
 		Type      string          `json:"type"`
+		ID        string          `json:"id"`
 		Role      string          `json:"role"`
 		Phase     string          `json:"phase"`
 		Content   json.RawMessage `json:"content"`
@@ -226,6 +229,7 @@ func decodeCodexResponseItem(env codexEnvelope) (ccmodel.Entry, bool) {
 		}
 		entry := ccmodel.Entry{
 			Type:      entryType,
+			UUID:      payload.ID,
 			Timestamp: env.Timestamp,
 			Phase:     payload.Phase,
 			Message: &ccmodel.Message{
@@ -277,24 +281,16 @@ func decodeCodexResponseItem(env codexEnvelope) (ccmodel.Entry, bool) {
 		if payload.Type == "tool_search_output" && len(output) == 0 {
 			output = env.Payload
 		}
-		stdout, status, success, errText := parseCodexToolOutput(output)
+		res, status := parseCodexToolOutput(output)
 		content, _ := json.Marshal([]ccmodel.ContentBlock{
 			{
 				Type:      "tool_result",
 				ToolUseID: payload.CallID,
-				Content:   stdout,
-				IsError:   !success,
+				Content:   res.Stdout,
+				IsError:   !res.Success,
+				Status:    status,
 			},
 		})
-		res := &ccmodel.ToolUseResult{
-			Type:    "tool_result",
-			Stdout:  stdout,
-			Status:  status,
-			Success: success,
-		}
-		if errText != "" {
-			res.Error = errText
-		}
 		return ccmodel.Entry{
 			Type:      "user",
 			UUID:      payload.CallID,
@@ -375,6 +371,9 @@ func decodeCodexWebSearch(env codexEnvelope) (ccmodel.Entry, bool) {
 func decodeCodexEventMsg(env codexEnvelope) (ccmodel.Entry, bool) {
 	var payload struct {
 		Type       string              `json:"type"`
+		Reason     string              `json:"reason"`
+		TurnID     string              `json:"turn_id"`
+		Error      json.RawMessage     `json:"error"`
 		RateLimits *ccmodel.RateLimits `json:"rate_limits"`
 		Info       struct {
 			LastTokenUsage  codexTokenUsage `json:"last_token_usage"`
@@ -383,6 +382,14 @@ func decodeCodexEventMsg(env codexEnvelope) (ccmodel.Entry, bool) {
 	}
 	if err := json.Unmarshal(env.Payload, &payload); err != nil {
 		return ccmodel.Entry{}, false
+	}
+	if payload.Type == "turn_aborted" && payload.Reason == "interrupted" && (len(payload.Error) == 0 || string(payload.Error) == "null") {
+		return ccmodel.Entry{
+			Type:      "system",
+			Subtype:   "turn_aborted",
+			UUID:      payload.TurnID,
+			Timestamp: env.Timestamp,
+		}, true
 	}
 	if payload.Type != "token_count" {
 		return ccmodel.Entry{}, false
@@ -571,56 +578,109 @@ func codexShellCommand(v any) string {
 	}
 }
 
-func parseCodexToolOutput(raw json.RawMessage) (stdout, status string, success bool, errText string) {
-	output := decodeCodexOutputString(raw)
-	trimmed := strings.TrimSpace(output)
-	if trimmed == "" {
-		return "", "success", true, ""
+// parseCodexToolOutput returns the result used by existing transcript tools
+// and a verdict based on the harness markers. Older transcripts contain both
+// string and content-array forms of the same output.
+func parseCodexToolOutput(raw json.RawMessage) (*ccmodel.ToolUseResult, string) {
+	text := strings.TrimSpace(decodeCodexOutputString(raw))
+	res := &ccmodel.ToolUseResult{Type: "tool_result", Stdout: text, Status: "success", Success: true}
+	header := text
+	if len(raw) > 0 && raw[0] == '[' {
+		var parts []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(raw, &parts) == nil && len(parts) > 0 && (parts[0].Type == "input_text" || parts[0].Type == "text") {
+			header = parts[0].Text
+		}
 	}
-
-	var wrapped struct {
+	var wrapper struct {
 		Output   string `json:"output"`
 		Stderr   string `json:"stderr"`
 		Error    string `json:"error"`
+		ExitCode *int   `json:"exit_code"`
 		Metadata struct {
-			ExitCode int `json:"exit_code"`
+			ExitCode *int `json:"exit_code"`
 		} `json:"metadata"`
 	}
-	if json.Unmarshal([]byte(trimmed), &wrapped) == nil && (wrapped.Output != "" || wrapped.Stderr != "" || wrapped.Error != "" || strings.Contains(trimmed, `"exit_code"`)) {
-		stdout = wrapped.Output
-		if stdout == "" {
-			stdout = wrapped.Stderr
+	var exit *int
+	status := "success"
+	wrapped := strings.HasPrefix(header, "{") && json.Unmarshal([]byte(header), &wrapper) == nil &&
+		(wrapper.Output != "" || wrapper.Stderr != "" || wrapper.Error != "" || strings.Contains(header, `"exit_code"`))
+	if wrapped {
+		exit = wrapper.Metadata.ExitCode
+		if exit == nil {
+			exit = wrapper.ExitCode
 		}
-		if stdout == "" {
-			stdout = trimmed
+		if (exit != nil && *exit != 0) || wrapper.Error != "" {
+			status = "error"
 		}
-		if wrapped.Metadata.ExitCode == 0 && wrapped.Error == "" && wrapped.Stderr == "" {
-			return stdout, "success", true, ""
-		}
-		errText = wrapped.Error
-		if errText == "" {
-			errText = wrapped.Stderr
-		}
-		if errText == "" {
-			errText = stdout
-		}
-		return stdout, "error", false, errText
+	} else {
+		status, exit = codexResultStatus(header)
 	}
 
-	// Exec results carry their own verdict on the first line; anything else
-	// is judged by how it starts, not by failure words appearing anywhere in
-	// the output (a cat of a file discussing errors is not an error).
-	if strings.HasPrefix(trimmed, "Script completed") {
-		return trimmed, "success", true, ""
+	// Keep the legacy message, including its error flag, for ccerr. The
+	// native verdict above uses the status header and recorded exit code.
+	if wrapped && header == text {
+		res.Stdout = cmp.Or(wrapper.Output, wrapper.Stderr, text)
+		if (wrapper.Metadata.ExitCode != nil && *wrapper.Metadata.ExitCode != 0) || wrapper.Error != "" || wrapper.Stderr != "" {
+			res.Error = cmp.Or(wrapper.Error, wrapper.Stderr, res.Stdout)
+		}
+	} else {
+		first, _, _ := strings.Cut(text, "\n")
+		first = strings.ToLower(first)
+		if !strings.HasPrefix(text, "Script completed") && (strings.Contains(first, "error") || strings.Contains(first, "failed") || strings.Contains(first, "panic")) {
+			res.Error = text
+		}
 	}
-	if strings.HasPrefix(trimmed, "Script failed") {
-		return trimmed, "error", false, trimmed
+	if res.Error != "" {
+		res.Status, res.Success = "error", false
 	}
-	first, _, _ := strings.Cut(strings.ToLower(trimmed), "\n")
-	if strings.Contains(first, "error") || strings.Contains(first, "failed") || strings.Contains(first, "panic") {
-		return trimmed, "error", false, trimmed
+	if exit != nil {
+		res.Task = &ccmodel.TaskResult{ExitCode: exit}
 	}
-	return trimmed, "success", true, ""
+	return res, status
+}
+
+// codexResultStatus reads the status line of a native tool reply. The command
+// can print anything (including another exit header) in the output body.
+func codexResultStatus(text string) (string, *int) {
+	first, rest, _ := strings.Cut(text, "\n")
+	if strings.HasPrefix(first, "Chunk ID: ") {
+		first, rest, _ = strings.Cut(rest, "\n")
+	}
+	second, _, _ := strings.Cut(rest, "\n")
+	switch {
+	case first == "Script failed", strings.HasPrefix(first, "apply_patch verification failed:"), strings.HasPrefix(first, "exec_command failed:"), strings.HasPrefix(first, "failed to parse apply_patch:"):
+		return "error", nil
+	case first == "exec command rejected by user", first == "patch rejected by user", first == "rejected by user":
+		return "denied", nil
+	case strings.HasPrefix(first, "aborted by user after ") && strings.HasSuffix(first, "s"):
+		if _, err := time.ParseDuration(strings.TrimPrefix(first, "aborted by user after ")); err == nil {
+			return "interrupted", nil
+		}
+	}
+
+	code := ""
+	switch {
+	case strings.HasPrefix(first, "Exit code: ") && strings.HasPrefix(second, "Wall time: "):
+		code = strings.TrimPrefix(first, "Exit code: ")
+	case strings.HasPrefix(first, "Wall time: "):
+		if second == "aborted by user" {
+			return "interrupted", nil
+		}
+		if number, ok := strings.CutPrefix(second, "Process exited with code "); ok {
+			code = number
+		}
+	}
+	n, err := strconv.Atoi(code)
+	if err != nil {
+		return "success", nil
+	}
+	if n != 0 {
+		return "error", &n
+	}
+	return "success", &n
 }
 
 func decodeCodexOutputString(raw json.RawMessage) string {
