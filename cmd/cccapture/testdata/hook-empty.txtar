@@ -1,0 +1,7 @@
+# The agent supplies no input. The hook succeeds silently and logs the error.
+exec $CAPTURE hook claude-code Stop
+cmp stdout empty
+cmp stderr empty
+grep '.' $CAPTURE_DIR/hook.log
+
+-- empty --
