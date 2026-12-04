@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tmc/cc/internal/otelitem"
 	"github.com/tmc/cc/internal/otlpwire"
 )
 
@@ -156,8 +157,8 @@ func TestReadLinkedErrors(t *testing.T) {
 
 func archiveMessages(t *testing.T) (bytes.Buffer, []string) {
 	t.Helper()
-	var store itemStore
-	hashes, err := store.intern([]json.RawMessage{
+	var store otelitem.Store
+	hashes, err := store.Intern([]json.RawMessage{
 		json.RawMessage(`{"role":"user","content":"a"}`),
 		json.RawMessage(`{"role":"assistant","content":"b"}`),
 	})
@@ -165,7 +166,7 @@ func archiveMessages(t *testing.T) (bytes.Buffer, []string) {
 		t.Fatal(err)
 	}
 	var items bytes.Buffer
-	if err := store.write(&items); err != nil {
+	if err := store.Write(&items); err != nil {
 		t.Fatal(err)
 	}
 	return items, hashes

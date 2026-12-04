@@ -1,0 +1,17 @@
+{"resourceSpans":[{
+  "resource":{"attributes":[{"key":"seshi.schema","value":{"stringValue":"synthetic"}}]},
+  "scopeSpans":[{"scope":{"name":"synthetic-genai"},"spans":[
+    {"traceId":"11111111111111111111111111111111", "spanId":"0000000000000001", "name":"chat meter", "kind":3, "startTimeUnixNano":"1000000000", "endTimeUnixNano":"2000000000",
+     "attributes":[
+      {"key":"gen_ai.operation.name","value":{"stringValue":"chat"}},
+      {"key":"gen_ai.provider.name","value":{"stringValue":"synthetic"}},
+      {"key":"gen_ai.conversation.id","value":{"stringValue":"fixture-exclusive"}},
+      {"key":"gen_ai.request.model","value":{"stringValue":"meter"}},
+      {"key":"gen_ai.response.id","value":{"stringValue":"answer-3"}},
+      {"key":"gen_ai.usage.input_tokens","value":{"intValue":"48"}},
+      {"key":"gen_ai.usage.cache_read.input_tokens","value":{"intValue":"16"}},
+      {"key":"gen_ai.usage.cache_creation.input_tokens","value":{"intValue":"8"}},
+      {"key":"gen_ai.usage.output_tokens","value":{"intValue":"5"}}
+     ]}
+  ]}]
+}]}

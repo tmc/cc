@@ -1,4 +1,5 @@
-package ccotel
+// Package otelitem reads and writes the content-addressed dictionary in a linked cc export.
+package otelitem
 
 import (
 	"bufio"
@@ -12,9 +13,11 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/tmc/cc/internal/ccmodel"
 )
 
-// An item hash is lowercase hex SHA-256 over a UTF-8 JSON object with
+// An Item is a content-addressed record. Its hash is lowercase hex SHA-256 over a UTF-8 JSON object with
 // fields role, type, content in that order. There is no whitespace or final
 // newline. Inside content, object keys are sorted by UTF-8 bytes, arrays
 // retain their order, and numbers retain their source spelling (including
@@ -27,32 +30,35 @@ import (
 // array is wrapped in {"value": original} or, for a tool block, {"item":
 // hash}. This distinguishes a literal that looks like a reference from an
 // actual reference. String-valued content and other fields are unchanged.
-// The hash does not depend on where or when the item occurred.
-type item struct {
+// Entry items use role "cc" and type "entry". The content records the
+// accounting harness and the entry JSON as a string to retain raw key order.
+type Item struct {
 	Hash    string          `json:"hash"`
 	Role    string          `json:"role"`
 	Type    string          `json:"type"`
 	Content json.RawMessage `json:"content"`
 }
 
-// itemStore keeps records in first-use order (blocks before their message).
-type itemStore struct {
-	records []item
+// Store keeps records in first-use order (blocks before their message).
+// The zero value is an empty dictionary.
+type Store struct {
+	records []Item
 	index   map[string]int
 	// Growing request snapshots often contain the same message bytes. Avoid
 	// repeatedly parsing, canonicalizing and hashing their tool payloads.
 	messages map[[sha256.Size]byte]string
 }
 
-func (s *itemStore) lookup(hash string) (item, bool) {
+// Lookup returns the item with the given hash, if present.
+func (s *Store) Lookup(hash string) (Item, bool) {
 	i, ok := s.index[hash]
 	if !ok {
-		return item{}, false
+		return Item{}, false
 	}
 	return s.records[i], true
 }
 
-func (s *itemStore) add(it item) string {
+func (s *Store) add(it Item) string {
 	if s.index == nil {
 		s.index = make(map[string]int)
 	}
@@ -63,10 +69,10 @@ func (s *itemStore) add(it item) string {
 	return it.Hash
 }
 
-func newItem(role, typ string, value any) (item, error) {
+func newItem(role, typ string, value any) (Item, error) {
 	content, err := json.Marshal(value)
 	if err != nil {
-		return item{}, err
+		return Item{}, err
 	}
 	preimage, err := json.Marshal(struct {
 		Role    string          `json:"role"`
@@ -74,10 +80,63 @@ func newItem(role, typ string, value any) (item, error) {
 		Content json.RawMessage `json:"content"`
 	}{role, typ, content})
 	if err != nil {
-		return item{}, err
+		return Item{}, err
 	}
 	digest := sha256.Sum256(preimage)
-	return item{hex.EncodeToString(digest[:]), role, typ, content}, nil
+	return Item{hex.EncodeToString(digest[:]), role, typ, content}, nil
+}
+
+type entryContent struct {
+	Harness string `json:"harness"`
+	JSON    string `json:"json"`
+}
+
+// InternEntry records the JSON encoding of e and its usage convention.
+func (s *Store) InternEntry(e ccmodel.Entry) (string, error) {
+	raw, err := json.Marshal(e)
+	if err != nil {
+		return "", err
+	}
+	if !utf8.Valid(raw) {
+		return "", errors.New("invalid UTF-8 in entry JSON")
+	}
+	it, err := newItem("cc", "entry", entryContent{e.UsageHarness, string(raw)})
+	if err != nil {
+		return "", err
+	}
+	return s.add(it), nil
+}
+
+// Entry returns the transcript entry named by hash.
+func (s *Store) Entry(hash string) (ccmodel.Entry, error) {
+	it, ok := s.Lookup(hash)
+	if !ok || it.Type != "entry" {
+		return ccmodel.Entry{}, fmt.Errorf("missing entry item %q", hash)
+	}
+	var content entryContent
+	if err := json.Unmarshal(it.Content, &content); err != nil {
+		return ccmodel.Entry{}, err
+	}
+	var e ccmodel.Entry
+	if err := json.Unmarshal([]byte(content.JSON), &e); err != nil {
+		return ccmodel.Entry{}, fmt.Errorf("entry %s: %w", hash, err)
+	}
+	e.UsageHarness = content.Harness
+	// MarshalJSON emits typed attachments in struct field order and
+	// attachments with raw fields in sorted key order. Preserve the former
+	// for entries constructed in Go, which have no original raw fields.
+	if a := e.Attachment; a != nil {
+		typed := *a
+		typed.Raw = nil
+		b, err := json.Marshal(typed)
+		if err != nil {
+			return ccmodel.Entry{}, err
+		}
+		if bytes.Equal(a.Raw, b) {
+			a.Raw = nil
+		}
+	}
+	return e, nil
 }
 
 func toolItemType(block any) string {
@@ -92,8 +151,9 @@ func toolItemType(block any) string {
 	return ""
 }
 
-func (s *itemStore) internBlock(role string, block json.RawMessage) (string, error) {
-	value, err := parseItemJSON(block)
+// InternBlock records a single tool call or tool result and returns its hash.
+func (s *Store) InternBlock(role string, block json.RawMessage) (string, error) {
+	value, err := ParseJSON(block)
 	if err != nil {
 		return "", err
 	}
@@ -108,7 +168,8 @@ func (s *itemStore) internBlock(role string, block json.RawMessage) (string, err
 	return s.add(it), nil
 }
 
-func (s *itemStore) intern(messages []json.RawMessage) ([]string, error) {
+// Intern records provider messages and returns their hashes in order.
+func (s *Store) Intern(messages []json.RawMessage) ([]string, error) {
 	hashes := make([]string, 0, len(messages))
 	for i, raw := range messages {
 		key := sha256.Sum256(raw)
@@ -129,8 +190,8 @@ func (s *itemStore) intern(messages []json.RawMessage) ([]string, error) {
 	return hashes, nil
 }
 
-func (s *itemStore) internMessage(raw json.RawMessage) (string, error) {
-	value, err := parseItemJSON(raw)
+func (s *Store) internMessage(raw json.RawMessage) (string, error) {
+	value, err := ParseJSON(raw)
 	if err != nil {
 		return "", err
 	}
@@ -159,10 +220,11 @@ func (s *itemStore) internMessage(raw json.RawMessage) (string, error) {
 	return s.add(it), nil
 }
 
-func (s *itemStore) rebuild(hashes []string) ([]json.RawMessage, error) {
+// Rebuild returns the provider messages referenced by hashes, in order.
+func (s *Store) Rebuild(hashes []string) ([]json.RawMessage, error) {
 	msgs := make([]json.RawMessage, 0, len(hashes))
 	for _, hash := range hashes {
-		it, ok := s.lookup(hash)
+		it, ok := s.Lookup(hash)
 		if !ok || it.Type != "message" {
 			return nil, fmt.Errorf("missing message item %q", hash)
 		}
@@ -179,8 +241,8 @@ func (s *itemStore) rebuild(hashes []string) ([]json.RawMessage, error) {
 	return msgs, nil
 }
 
-func (s *itemStore) expand(it item) (map[string]any, error) {
-	// Item content was already validated by intern or readItems.
+func (s *Store) expand(it Item) (map[string]any, error) {
+	// Item content was already validated by Intern or Read.
 	dec := json.NewDecoder(bytes.NewReader(it.Content))
 	dec.UseNumber()
 	var msg map[string]any
@@ -205,8 +267,8 @@ func (s *itemStore) expand(it item) (map[string]any, error) {
 			continue
 		}
 		hash, _ := wrapper["item"].(string)
-		child, ok := s.lookup(hash)
-		if !ok || child.Type == "message" || child.Role != it.Role {
+		child, ok := s.Lookup(hash)
+		if !ok || (child.Type != "tool_call" && child.Type != "tool_result") || child.Role != it.Role {
 			return nil, fmt.Errorf("invalid tool item reference %q", hash)
 		}
 		blocks[i] = child.Content
@@ -217,7 +279,8 @@ func (s *itemStore) expand(it item) (map[string]any, error) {
 // Limit both ends of the file format so every written item can be read back.
 const maxItemBytes = 64 << 20
 
-func (s *itemStore) write(w io.Writer) error {
+// Write writes one item per line.
+func (s *Store) Write(w io.Writer) error {
 	for _, it := range s.records {
 		raw, err := json.Marshal(it)
 		if err != nil {
@@ -233,12 +296,13 @@ func (s *itemStore) write(w io.Writer) error {
 	return nil
 }
 
-func readItems(r io.Reader) (*itemStore, error) {
-	var s itemStore
+// Read reads an item dictionary, checking hashes and message references.
+func Read(r io.Reader) (*Store, error) {
+	var s Store
 	scan := bufio.NewScanner(r)
 	scan.Buffer(nil, maxItemBytes+1)
 	for line := 1; scan.Scan(); line++ {
-		value, err := parseItemJSON(scan.Bytes())
+		value, err := ParseJSON(scan.Bytes())
 		if err != nil {
 			return nil, fmt.Errorf("item line %d: %w", line, err)
 		}
@@ -247,8 +311,23 @@ func readItems(r io.Reader) (*itemStore, error) {
 		role, _ := record["role"].(string)
 		typ, _ := record["type"].(string)
 		content, ok := record["content"]
-		if !ok || role == "" || (typ != "message" && (typ == "" || typ != toolItemType(content))) {
+		if !ok || role == "" {
 			return nil, fmt.Errorf("invalid item at line %d", line)
+		}
+		switch typ {
+		case "entry":
+			obj, _ := content.(map[string]any)
+			raw, ok := obj["json"].(string)
+			_, hasHarness := obj["harness"].(string)
+			if !ok || !hasHarness || role != "cc" || !json.Valid([]byte(raw)) || !strings.HasPrefix(raw, "{") {
+				return nil, fmt.Errorf("invalid entry item at line %d", line)
+			}
+		case "message":
+			// expand checks the message after all its blocks have been read.
+		default:
+			if typ == "" || typ != toolItemType(content) {
+				return nil, fmt.Errorf("invalid tool item at line %d", line)
+			}
 		}
 		it, err := newItem(role, typ, content)
 		if err != nil {
@@ -257,7 +336,7 @@ func readItems(r io.Reader) (*itemStore, error) {
 		if hash != it.Hash {
 			return nil, fmt.Errorf("item hash mismatch at line %d", line)
 		}
-		if _, ok := s.lookup(hash); ok {
+		if _, ok := s.Lookup(hash); ok {
 			return nil, fmt.Errorf("duplicate item at line %d", line)
 		}
 		s.add(it)
@@ -275,9 +354,10 @@ func readItems(r io.Reader) (*itemStore, error) {
 	return &s, nil
 }
 
-// UseNumber retains numeric spellings. Token lets us detect duplicate keys
+// ParseJSON decodes an item value, retaining numeric spellings and rejecting
+// ambiguous or invalid text. Token lets us detect duplicate keys
 // before encoding/json's ordinary map decoder would discard them.
-func parseItemJSON(raw []byte) (any, error) {
+func ParseJSON(raw []byte) (any, error) {
 	if !json.Valid(raw) || !utf8.Valid(raw) {
 		return nil, errors.New("invalid item JSON")
 	}
@@ -302,7 +382,7 @@ func itemValue(d *json.Decoder) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			name := key.(string) // parseItemJSON validated object syntax.
+			name := key.(string) // ParseJSON validated object syntax.
 			if _, ok := obj[name]; ok {
 				return nil, errors.New("duplicate item object key")
 			}

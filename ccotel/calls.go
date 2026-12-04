@@ -2,6 +2,7 @@ package ccotel
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -119,9 +120,9 @@ func (r *replays) responseEntries(entries []cc.Entry, active []bool, harness str
 	// A Codex response item is a tool invocation or one assistant message.
 	// The reader attaches the token count for their shared API response to
 	// the last item. A user/tool input or turn_context starts a new batch.
-	codex := strings.HasPrefix(harness, "codex")
 	batch := -1
 	for i, e := range entries {
+		codex := strings.HasPrefix(cmp.Or(e.UsageHarness, harness), "codex")
 		if q := r.requests[i]; q != nil {
 			pending = q
 			continue
@@ -273,7 +274,7 @@ func extractCalls(entries []cc.Entry, harness string, raw map[int]json.RawMessag
 						c.StopReason = m.StopReason
 					}
 					c.ResponseID = m.ID
-					if c.ResponseID == "" || strings.HasPrefix(harness, "codex") && len(m.ToolUses()) > 0 {
+					if c.ResponseID == "" || strings.HasPrefix(cmp.Or(part.UsageHarness, harness), "codex") && len(m.ToolUses()) > 0 {
 						c.ResponseID = part.RequestID
 					}
 				}

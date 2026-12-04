@@ -7,12 +7,13 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/tmc/cc/internal/otelitem"
 	"github.com/tmc/cc/internal/otlpwire"
 )
 
 // An Archive indexes the inputs of the calls in a linked export.
 type Archive struct {
-	items *itemStore
+	items *otelitem.Store
 	calls map[string]map[int]archiveCall
 }
 
@@ -28,7 +29,7 @@ func ReadLinked(spans, items io.Reader) (*Archive, error) {
 	if spans == nil || items == nil {
 		return nil, errors.New("linked export requires spans and items")
 	}
-	store, err := readItems(items)
+	store, err := otelitem.Read(items)
 	if err != nil {
 		return nil, fmt.Errorf("read items: %w", err)
 	}
@@ -104,7 +105,7 @@ func (a *Archive) addSpan(span otlpwire.Span) error {
 	op, _ := attrs["gen_ai.operation.name"].Value().(string)
 	if v, ok := attrs["cc.item.hash"]; ok {
 		hash, _ := v.Value().(string)
-		it, ok := a.items.lookup(hash)
+		it, ok := a.items.Lookup(hash)
 		kind := "tool_result"
 		if op == "execute_tool" {
 			kind = "tool_call"
@@ -160,7 +161,7 @@ func (a *Archive) messageRefs(v otlpwire.AnyValue) ([]string, error) {
 	refs := make([]string, len(values))
 	for i, v := range values {
 		hash, _ := v.(string)
-		it, ok := a.items.lookup(hash)
+		it, ok := a.items.Lookup(hash)
 		if !ok || it.Type != "message" {
 			return nil, fmt.Errorf("element %d does not reference a message", i)
 		}
@@ -177,7 +178,7 @@ func (a *Archive) Rebuild(session string, callIndex int) ([]json.RawMessage, err
 	if err != nil {
 		return nil, err
 	}
-	return a.items.rebuild(call.input)
+	return a.items.Rebuild(call.input)
 }
 
 // InputSource returns the cc.input.source attribute of the zero-based callIndex

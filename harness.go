@@ -8,18 +8,21 @@ import (
 	"github.com/tmc/cc/internal/antigravityread"
 	"github.com/tmc/cc/internal/geminiread"
 	"github.com/tmc/cc/internal/opencoderead"
+	"github.com/tmc/cc/internal/otelread"
 	"github.com/tmc/cc/internal/piread"
 )
 
 // Harness reports which coding-agent harness produced the session at path,
-// one of "claude", "codex", "gemini", "opencode", "pi", "antigravity", or
-// "unknown" when path is under no known harness home. It classifies by path
-// only and performs no more I/O than the IsSessionPath predicates it reuses;
-// it does not read or decode the session. Entry.Source is deliberately not
-// consulted: the claude and codex readers do not set it to a harness name.
+// one of "claude", "codex", "gemini", "opencode", "pi", or "antigravity".
+// It returns "otlp" for OpenTelemetry traces and "unknown" for unrecognized
+// paths. It classifies by path and performs only the I/O needed by the
+// format predicates. Claude and Codex entries can omit their source.
 func Harness(path string) string {
 	// 1. Predicate tier — same order as ReadFile, so classification agrees
 	//    with which reader actually parses the file.
+	if otelread.IsSessionPath(path) {
+		return "otlp"
+	}
 	if opencoderead.IsSessionPath(path) {
 		return "opencode"
 	}

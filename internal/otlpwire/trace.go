@@ -111,6 +111,41 @@ func DecodeRequest(r io.Reader) (Request, error) {
 	return req, nil
 }
 
+// UnmarshalTraces decodes one OTLP/JSON request or the single ResourceSpans
+// object used in cc span streams. Each document is bounded as in DecodeRequest.
+func UnmarshalTraces(b []byte) ([]ResourceSpans, error) {
+	if len(b) > MaxRequestBytes {
+		return nil, fmt.Errorf("OTLP document exceeds %d bytes", MaxRequestBytes)
+	}
+	var doc struct {
+		Request
+		Resource  *Resource    `json:"resource"`
+		Scopes    []ScopeSpans `json:"scopeSpans"`
+		SchemaURL string       `json:"schemaUrl"`
+	}
+	if err := unmarshal(b, &doc); err != nil {
+		return nil, err
+	}
+	if doc.Scopes != nil || doc.Resource != nil {
+		if doc.ResourceSpans != nil {
+			return nil, fmt.Errorf("mixed request and resource spans")
+		}
+		rs := ResourceSpans{ScopeSpans: doc.Scopes, SchemaURL: doc.SchemaURL}
+		if doc.Resource != nil {
+			rs.Resource = *doc.Resource
+		}
+		return []ResourceSpans{rs}, nil
+	}
+	if doc.ResourceSpans == nil {
+		// An empty request is valid. Other signals and unrelated JSON are not traces.
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(b, &fields); err != nil || len(fields) != 0 {
+			return nil, fmt.Errorf("expected OTLP trace request or resource spans")
+		}
+	}
+	return doc.ResourceSpans, nil
+}
+
 // DecodeResponse reads one OTLP/JSON response of up to 4 MiB.
 func DecodeResponse(r io.Reader) (Response, error) {
 	var resp Response
@@ -128,6 +163,10 @@ func decode(r io.Reader, v any, limit int64) error {
 	if int64(len(b)) > limit {
 		return fmt.Errorf("OTLP document exceeds %d bytes", limit)
 	}
+	return unmarshal(b, v)
+}
+
+func unmarshal(b []byte, v any) error {
 	b = bytes.TrimSpace(b)
 	if len(b) == 0 || b[0] != '{' {
 		return fmt.Errorf("expected OTLP JSON object")

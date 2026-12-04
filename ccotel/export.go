@@ -14,6 +14,7 @@ import (
 
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/ccusage"
+	"github.com/tmc/cc/internal/otelitem"
 	"github.com/tmc/cc/internal/otlpwire"
 )
 
@@ -76,17 +77,76 @@ func Export(entries []cc.Entry, opts Options, spans, items io.Writer) error {
 	joinAgents(agents)
 	g.linkCalls()
 	if g.mode == Linked {
-		if err := g.items.write(items); err != nil {
+		if err := g.recordEntries(entries, opts, agents); err != nil {
+			return err
+		}
+		if err := g.items.Write(items); err != nil {
 			return fmt.Errorf("write items: %w", err)
 		}
 	}
 	return g.write(spans, opts.Harness, agents[0].version)
 }
 
+// recordEntries retains the normalized transcript separately from the request
+// history. A request can omit inactive branches, include an edited message,
+// or contain several streamed entries merged into one response.
+func (g *graph) recordEntries(entries []cc.Entry, opts Options, agents []*agent) error {
+	sessions := make(map[string]string)
+	roots := make(map[string]*otlpwire.Span)
+	for _, a := range agents {
+		sessions[a.id] = a.session
+		if roots[a.session] == nil {
+			roots[a.session] = a.root
+		}
+	}
+	refs := make(map[string][]string)
+	positions := make(map[string][]int)
+	next := 0
+	record := func(rows []cc.Entry, session string) error {
+		for i, e := range rows {
+			id := e.SessionID
+			if id == "" && e.IsSidechain {
+				id = sessions[e.AgentID]
+			}
+			if id == "" {
+				id = session
+			}
+			e.UsageHarness = cmp.Or(e.UsageHarness, opts.Harness)
+			h, err := g.items.InternEntry(e)
+			if err != nil {
+				return fmt.Errorf("session %q entry %d: %w", id, i, err)
+			}
+			refs[id] = append(refs[id], h)
+			if len(roots) > 1 {
+				positions[id] = append(positions[id], next)
+				next++
+			}
+		}
+		return nil
+	}
+	if err := record(entries, agents[0].session); err != nil {
+		return err
+	}
+	for _, c := range opts.Subagents {
+		if err := record(c.Entries, sessions[c.AgentID]); err != nil {
+			return err
+		}
+	}
+	for id, root := range roots {
+		root.Attributes = append(root.Attributes, otlpwire.Attr("cc.entry.items", refs[id]))
+		if len(roots) > 1 {
+			root.Attributes = append(root.Attributes,
+				otlpwire.Attr("cc.entry.export", agents[0].session),
+				otlpwire.Attr("cc.entry.order", positions[id]))
+		}
+	}
+	return nil
+}
+
 type graph struct {
 	mode                  ContentMode
 	agent, session, trace string
-	items                 itemStore
+	items                 otelitem.Store
 	spans                 []*otlpwire.Span
 	chats                 []chatSpan
 	// Inline histories can repeat large tool results. Project one span at a
@@ -216,7 +276,7 @@ func (g *graph) build(a *agent, harness string) error {
 			if err != nil {
 				return fmt.Errorf("transcript message %d: %w", i, err)
 			}
-			if _, err := g.items.intern([]json.RawMessage{msg}); err != nil {
+			if _, err := g.items.Intern([]json.RawMessage{msg}); err != nil {
 				return fmt.Errorf("transcript message %d: %w", i, err)
 			}
 		}
@@ -297,7 +357,7 @@ func (g *graph) chat(entries []cc.Entry, c modelCall, parent string) (*otlpwire.
 	}
 	if c.StopReason != "" {
 		attr("cc.stop_reason", c.StopReason)
-		attr("gen_ai.response.finish_reasons", []string{finishReason(c.StopReason)})
+		attr("gen_ai.response.finish_reasons", []string{otelitem.FinishReason(c.StopReason)})
 	}
 	if u := c.Usage; u != nil {
 		attr("cc.usage.input_inclusive", true)
@@ -348,11 +408,11 @@ func (g *graph) chat(entries []cc.Entry, c modelCall, parent string) (*otlpwire.
 		}
 		g.inline[s] = c
 	case Linked:
-		in, err := g.items.intern(c.Input)
+		in, err := g.items.Intern(c.Input)
 		if err != nil {
 			return nil, fmt.Errorf("intern chat input: %w", err)
 		}
-		out, err := g.items.intern(c.Output)
+		out, err := g.items.Intern(c.Output)
 		if err != nil {
 			return nil, fmt.Errorf("intern chat output: %w", err)
 		}
@@ -392,6 +452,9 @@ func (g *graph) write(w io.Writer, harness, version string) error {
 		return cmp.Compare(a.SpanID, b.SpanID)
 	})
 	r := otlpwire.Resource{Attributes: []otlpwire.KeyValue{otlpwire.Attr("service.name", harness), otlpwire.Attr("cc.timing", "reconstructed"), otlpwire.Attr("cc.content.mode", string(g.mode))}}
+	if g.mode == Linked {
+		r.Attributes = append(r.Attributes, otlpwire.Attr("cc.entry.version", 1))
+	}
 	if version != "" {
 		r.Attributes = append(r.Attributes, otlpwire.Attr("service.version", version))
 	}
@@ -401,11 +464,11 @@ func (g *graph) write(w io.Writer, harness, version string) error {
 	for _, s := range g.spans {
 		span := *s
 		if c, ok := g.inline[s]; ok {
-			in, err := genAIMessages(c.Input, "", c.Summary)
+			in, err := otelitem.GenAIMessages(c.Input, "", c.Summary)
 			if err != nil {
 				return fmt.Errorf("project chat input: %w", err)
 			}
-			out, err := genAIMessages(c.Output, c.StopReason, "")
+			out, err := otelitem.GenAIMessages(c.Output, c.StopReason, "")
 			if err != nil {
 				return fmt.Errorf("project chat output: %w", err)
 			}

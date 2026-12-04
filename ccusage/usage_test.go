@@ -484,3 +484,14 @@ func textContent(text string) json.RawMessage {
 	}
 	return raw
 }
+
+func TestOTLPFinalOutput(t *testing.T) {
+	for _, n := range []int{0, 1} {
+		e := entry("reply", "synthetic", 4, 1, 2, n)
+		e.Message.Content = json.RawMessage(`"a synthetic response with several words"`)
+		got := FromEntries("otlp", []cc.Entry{e})
+		if len(got) != 1 || got[0].OutputEstimated || got[0].Output != n {
+			t.Errorf("reported %d tokens, got %+v", n, got)
+		}
+	}
+}

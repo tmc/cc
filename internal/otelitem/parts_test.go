@@ -1,4 +1,4 @@
-package ccotel
+package otelitem
 
 import (
 	"bytes"
@@ -29,7 +29,7 @@ func TestGenAIMessages(t *testing.T) {
 			`[{"role":"user","parts":[{"type":"compaction","content":"summary","id":"c"},{"type":"future_part","extra":"value"}]}]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := genAIMessages([]json.RawMessage{json.RawMessage(tc.message)}, tc.finish, "")
+			got, err := GenAIMessages([]json.RawMessage{json.RawMessage(tc.message)}, tc.finish, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -57,7 +57,7 @@ func TestGenAIMessages(t *testing.T) {
 
 func TestGenAIMessageErrors(t *testing.T) {
 	for _, input := range []string{`{"role":"assistant"`, `{"content":"no role"}`} {
-		if _, err := genAIMessages([]json.RawMessage{json.RawMessage(input)}, "", ""); err == nil {
+		if _, err := GenAIMessages([]json.RawMessage{json.RawMessage(input)}, "", ""); err == nil {
 			t.Errorf("accepted %q", input)
 		}
 	}
@@ -68,8 +68,8 @@ func TestFinishReason(t *testing.T) {
 		"end_turn": "stop", "tool_use": "tool_call", "max_tokens": "length", "refusal": "content_filter",
 		"compaction": "compaction", "error": "error", "future": "future", "": "",
 	} {
-		if got := finishReason(reason); got != want {
-			t.Errorf("finishReason(%q) = %q, want %q", reason, got, want)
+		if got := FinishReason(reason); got != want {
+			t.Errorf("FinishReason(%q) = %q, want %q", reason, got, want)
 		}
 	}
 }

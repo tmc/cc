@@ -70,6 +70,21 @@ func TestHarness(t *testing.T) {
 		want string
 	}{
 		{
+			name: "OTLP trace",
+			path: filepath.Join(base, "trace.otlp.json"),
+			want: "otlp",
+		},
+		{
+			name: "ccexport spans",
+			path: filepath.Join(base, "export", "spans.ndjson"),
+			want: "otlp",
+		},
+		{
+			name: "ccexport items",
+			path: filepath.Join(base, "export", "items.ndjson"),
+			want: "unknown",
+		},
+		{
 			name: "claude projects",
 			path: filepath.Join(claude, "projects", "-some-proj", "abc.jsonl"),
 			want: "claude",

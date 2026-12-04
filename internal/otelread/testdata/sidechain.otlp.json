@@ -1,0 +1,33 @@
+{"resourceSpans":[{
+  "resource":{},
+  "scopeSpans":[{"scope":{"name":"synthetic-genai"},"spans":[
+    {"traceId":"22222222222222222222222222222222","spanId":"0000000000000001","name":"invoke_agent main","kind":1,"startTimeUnixNano":"1000000000","endTimeUnixNano":"6000000000",
+     "attributes":[
+       {"key":"gen_ai.operation.name","value":{"stringValue":"invoke_agent"}},
+       {"key":"gen_ai.conversation.id","value":{"stringValue":"fixture-sidechain"}},
+       {"key":"gen_ai.agent.name","value":{"stringValue":"main"}}
+     ]},
+    {"traceId":"22222222222222222222222222222222","spanId":"0000000000000002","parentSpanId":"0000000000000001","name":"invoke_agent helper","kind":1,"startTimeUnixNano":"2000000000","endTimeUnixNano":"5000000000",
+     "attributes":[
+       {"key":"gen_ai.operation.name","value":{"stringValue":"invoke_agent"}},
+       {"key":"gen_ai.conversation.id","value":{"stringValue":"fixture-sidechain"}},
+       {"key":"gen_ai.agent.name","value":{"stringValue":"helper"}}
+     ]},
+    {"traceId":"22222222222222222222222222222222","spanId":"0000000000000003","parentSpanId":"0000000000000002","name":"chat meter","kind":3,"startTimeUnixNano":"3000000000","endTimeUnixNano":"4000000000",
+     "attributes":[
+       {"key":"gen_ai.operation.name","value":{"stringValue":"chat"}},
+       {"key":"gen_ai.conversation.id","value":{"stringValue":"fixture-sidechain"}},
+       {"key":"gen_ai.provider.name","value":{"stringValue":"synthetic"}},
+       {"key":"gen_ai.request.model","value":{"stringValue":"meter"}}
+     ],
+     "events":[{"name":"gen_ai.client.inference.operation.details","timeUnixNano":"4000000000","attributes":[
+       {"key":"gen_ai.output.messages","value":{"arrayValue":{"values":[{"kvlistValue":{"values":[
+         {"key":"role","value":{"stringValue":"assistant"}},
+         {"key":"parts","value":{"arrayValue":{"values":[{"kvlistValue":{"values":[
+           {"key":"type","value":{"stringValue":"text"}},
+           {"key":"content","value":{"stringValue":"Parallel measurement."}}
+         ]}}]}}}
+       ]}}]}}}
+     ]}]}
+  ]}]
+}]}

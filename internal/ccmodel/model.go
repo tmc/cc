@@ -74,6 +74,11 @@ type Entry struct {
 	// it is not serialized.
 	TurnModel string `json:"-"`
 
+	// UsageHarness identifies the token convention of an imported entry.
+	// A linked archive preserves native counts; projected OTLP entries use
+	// the disjoint, completed-request counts of the "otlp" reader.
+	UsageHarness string `json:"-"`
+
 	// UsageTotal is the session-to-date running total that accompanies Usage
 	// in harnesses reporting a counter rather than a per-request delta (Codex
 	// token_count events). Readers use it to tell a re-emitted counter from a

@@ -1,19 +1,22 @@
-package ccotel
+package otelitem
 
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/tmc/cc/internal/ccmodel"
 )
 
 // The expected hashes below are independent SHA-256 test vectors over the
 // canonical bytes documented on item. The messages differ only in role.
 func TestItemRoleHash(t *testing.T) {
-	var s itemStore
-	hashes, err := s.intern([]json.RawMessage{
+	var s Store
+	hashes, err := s.Intern([]json.RawMessage{
 		json.RawMessage(`{"content":"x","role":"user"}`),
 		json.RawMessage(`{"role":"assistant","content":"x"}`),
 		json.RawMessage(`{ "role": "user", "content": "\u0078" }`),
@@ -47,30 +50,30 @@ func TestItemRebuild(t *testing.T) {
 		json.RawMessage(`{"role":"user","content":"unicode \ud83d\ude00 and an escape \\udc00"}`),
 	}
 	messages = append(messages, messages[0])
-	var s itemStore
-	hashes, err := s.intern(messages)
+	var s Store
+	hashes, err := s.Intern(messages)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(s.records) != 6 { // Four messages, one tool call and one result.
 		t.Fatalf("got %d records, want 6", len(s.records))
 	}
-	hash, err := s.internBlock("assistant", json.RawMessage(call))
+	hash, err := s.InternBlock("assistant", json.RawMessage(call))
 	if err != nil || len(s.records) != 6 || hash != "a5cadae9c822a015483b6e58789b15a9d779d77289f381f403c79ada2b34a36a" {
 		t.Fatalf("re-interned call = %q, %v, records %d", hash, err, len(s.records))
 	}
 	var out bytes.Buffer
-	if err := s.write(&out); err != nil {
+	if err := s.Write(&out); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Count(out.String(), "one stored result"); got != 1 {
 		t.Errorf("got %d copies of tool result, want 1", got)
 	}
-	dict, err := readItems(&out)
+	dict, err := Read(&out)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := dict.rebuild(hashes)
+	got, err := dict.Rebuild(hashes)
 	if err != nil || len(got) != len(messages) {
 		t.Fatalf("rebuilt %d messages: %v", len(got), err)
 	}
@@ -92,13 +95,13 @@ func TestItemRebuild(t *testing.T) {
 }
 
 func TestReadItemsIntegrity(t *testing.T) {
-	var s itemStore
-	_, err := s.intern([]json.RawMessage{json.RawMessage(`{"role":"user","content":[{"type":"tool_result","content":"sample"}]}`)})
+	var s Store
+	_, err := s.Intern([]json.RawMessage{json.RawMessage(`{"role":"user","content":[{"type":"tool_result","content":"sample"}]}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := s.write(&out); err != nil {
+	if err := s.Write(&out); err != nil {
 		t.Fatal(err)
 	}
 	_, withoutChild, _ := strings.Cut(out.String(), "\n")
@@ -109,8 +112,8 @@ func TestReadItemsIntegrity(t *testing.T) {
 		{"missing role", `{"hash":"x","type":"message","content":"sample"}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := readItems(strings.NewReader(tt.stream)); err == nil {
-				t.Error("readItems accepted invalid dictionary")
+			if _, err := Read(strings.NewReader(tt.stream)); err == nil {
+				t.Error("Read accepted invalid dictionary")
 			}
 		})
 	}
@@ -125,9 +128,95 @@ func TestItemRejectsAmbiguousJSON(t *testing.T) {
 		`{"role":"user","content":"` + "\xff" + `"}`,
 		`{"role":"user"} {}`,
 	} {
-		var s itemStore
-		if _, err := s.intern([]json.RawMessage{json.RawMessage(raw)}); err == nil {
+		var s Store
+		if _, err := s.Intern([]json.RawMessage{json.RawMessage(raw)}); err == nil {
 			t.Errorf("accepted invalid or ambiguous message %q", raw)
+		}
+	}
+}
+
+func TestEntry(t *testing.T) {
+	for _, e := range []ccmodel.Entry{
+		{Type: "progress", Data: json.RawMessage(`{"z":1e2,"a":"hello <world>"}`)},
+		{Type: "attachment", Attachment: &ccmodel.Attachment{Type: "goal_status", Condition: "done"}},
+		{Type: "attachment", Attachment: &ccmodel.Attachment{Type: "future", Raw: json.RawMessage(`{"z":42,"b":true,"type":"future"}`)}},
+	} {
+		var s Store
+		hash, err := s.InternEntry(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stream bytes.Buffer
+		if err := s.Write(&stream); err != nil {
+			t.Fatal(err)
+		}
+		s2, err := Read(&stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := s2.Entry(hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantJSON, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotJSON, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(gotJSON, wantJSON) {
+			t.Errorf("Entry(%s) = %s, want %s", hash, gotJSON, wantJSON)
+		}
+	}
+}
+
+func TestEntryIntegrity(t *testing.T) {
+	var s Store
+	if _, err := s.InternEntry(ccmodel.Entry{Data: json.RawMessage{'"', 0xff, '"'}}); err == nil {
+		t.Error("accepted invalid UTF-8 in raw entry field")
+	}
+	eh, err := s.InternEntry(ccmodel.Entry{Type: "progress"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mh, err := s.Intern([]json.RawMessage{json.RawMessage(`{"role":"user","content":"synthetic"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{mh[0], "absent"} {
+		if _, err := s.Entry(h); err == nil {
+			t.Errorf("Entry(%q) accepted missing or non-entry item", h)
+		}
+	}
+	var stream bytes.Buffer
+	if err := s.Write(&stream); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Read(strings.NewReader(strings.Replace(stream.String(), "progress", "system", 1))); err == nil {
+		t.Error("accepted changed entry content")
+	}
+	for _, tt := range []struct {
+		role, typ string
+		content   any
+	}{
+		{"user", "entry", `{"type":"system"}`},
+		{"cc", "entry", 42},
+		{"cc", "entry", "null"},
+		{"cc", "entry", "{"},
+		{"cc", "message", map[string]any{"content": []any{map[string]any{"item": eh}}}},
+	} {
+		it, err := newItem(tt.role, tt.typ, tt.content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record, err := json.Marshal(it)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Read(io.MultiReader(bytes.NewReader(stream.Bytes()), bytes.NewReader(record))); err == nil {
+			t.Errorf("accepted invalid item %s", record)
 		}
 	}
 }

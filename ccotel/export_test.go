@@ -348,13 +348,25 @@ func TestRebuildEveryRequest(t *testing.T) {
 	if !bytes.Contains(calls[3].attr("gen_ai.conversation.compacted"), []byte("true")) {
 		t.Error("first post-compaction call lacks marker")
 	}
-	if got := bytes.Count(items, []byte("private result")); got != 1 {
+	// A captured request can differ from its transcript. Check that request
+	// items remain shared across calls, independent of the entry stream.
+	var requestItems bytes.Buffer
+	for _, row := range bytes.Split(bytes.TrimSpace(items), []byte("\n")) {
+		var item struct{ Type string }
+		if err := json.Unmarshal(row, &item); err != nil {
+			t.Fatal(err)
+		}
+		if item.Type != "entry" {
+			requestItems.Write(row)
+		}
+	}
+	if got := bytes.Count(requestItems.Bytes(), []byte("private result")); got != 1 {
 		t.Errorf("tool result payload appears %d times, want once", got)
 	}
-	if got := bytes.Count(items, []byte("private token")); got != 1 {
+	if got := bytes.Count(requestItems.Bytes(), []byte("private token")); got != 1 {
 		t.Errorf("tool arguments appear %d times, want once", got)
 	}
-	if got := bytes.Count(items, []byte("private amber")); got != 1 {
+	if got := bytes.Count(requestItems.Bytes(), []byte("private amber")); got != 1 {
 		t.Errorf("shared prompt appears %d times, want once", got)
 	}
 	tool := named(t, all, "execute_tool Lookup")
@@ -456,7 +468,7 @@ func TestUnansweredPrompt(t *testing.T) {
 		Role, Type string
 		Content    struct{ Content string }
 	}
-	if err := json.Unmarshal(items, &item); err != nil {
+	if err := json.NewDecoder(bytes.NewReader(items)).Decode(&item); err != nil {
 		t.Fatal(err)
 	}
 	if item.Type != "message" || item.Role != "user" || item.Content.Content != "unanswered" {

@@ -10,11 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/tmc/cc/internal/antigravityread"
-	"github.com/tmc/cc/internal/geminiread"
-	"github.com/tmc/cc/internal/opencoderead"
-	"github.com/tmc/cc/internal/piread"
 )
 
 // Tail reads a growing session without losing the session ID, turn model or
@@ -86,8 +81,8 @@ func (t *Tail) Reset() {
 // The anchor does not detect rewrites elsewhere in a growing prefix. Writers
 // must append; this is not an integrity check over the complete prefix.
 //
-// Pi, OpenCode, Antigravity, and Gemini CLI use their native readers and
-// return replacement snapshots on every poll.
+// OTLP, Pi, OpenCode, Antigravity, and Gemini CLI return replacement
+// snapshots on every poll.
 func (t *Tail) Poll(ctx context.Context) (TailUpdate, error) {
 	if t == nil || t.path == "" {
 		return TailUpdate{}, fmt.Errorf("tail is not initialized")
@@ -99,7 +94,7 @@ func (t *Tail) Poll(ctx context.Context) (TailUpdate, error) {
 	if err := ctx.Err(); err != nil {
 		return TailUpdate{}, err
 	}
-	if piread.IsSessionPath(t.path) || opencoderead.IsSessionPath(t.path) || antigravityread.IsSessionPath(t.path) || geminiread.IsSessionPath(t.path) {
+	if snapshotPath(t.path) {
 		entries, err := ReadFile(ctx, t.path)
 		if err != nil {
 			return TailUpdate{}, err

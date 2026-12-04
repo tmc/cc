@@ -127,7 +127,7 @@ func (g *graph) addTools(entries []cc.Entry, owners map[int]string, agentSpanID 
 				s.Attributes = append(s.Attributes, otlpwire.Attr("gen_ai.tool.call.arguments", toolObject(b.Input, "input")))
 			}
 			if g.mode == Linked {
-				hash, err := g.items.internBlock(e.Message.Role, b.raw)
+				hash, err := g.items.InternBlock(e.Message.Role, b.raw)
 				if err != nil {
 					return nil, fmt.Errorf("tool call at entry %d: %w", i, err)
 				}
@@ -305,7 +305,7 @@ func (g *graph) finishTool(s *otlpwire.Span, e cc.Entry, b toolBlock) {
 }
 
 func (g *graph) addResult(parent, entry string, t time.Time, role string, b toolBlock, call *toolInvocation, seen map[string]*otlpwire.Span) error {
-	hash, err := g.items.internBlock(role, b.raw)
+	hash, err := g.items.InternBlock(role, b.raw)
 	if err != nil {
 		return fmt.Errorf("tool result at %s: %w", entry, err)
 	}

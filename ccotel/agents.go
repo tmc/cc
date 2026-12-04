@@ -36,8 +36,17 @@ func exportAgents(entries []cc.Entry, opts Options) ([]*agent, error) {
 		agents = append(agents, a)
 		return a
 	}
-	// A standalone sidecar is itself the root of the export.
+	// A standalone sidecar is itself the root of the export. Unattributed
+	// metadata can belong to that actor only within the same session.
+	var session string
 	for _, e := range entries {
+		if e.SessionID != "" {
+			if session != "" && session != e.SessionID {
+				root.id = ""
+				break
+			}
+			session = e.SessionID
+		}
 		// Unattributed metadata (including request blobs) belongs to the
 		// sole actor when all conversation entries name a sidechain.
 		if e.AgentID == "" && e.Type != "user" && e.Type != "assistant" {

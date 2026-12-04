@@ -21,6 +21,7 @@ import (
 	"github.com/tmc/cc/internal/geminiread"
 	"github.com/tmc/cc/internal/indexredact"
 	"github.com/tmc/cc/internal/opencoderead"
+	"github.com/tmc/cc/internal/otelread"
 	"github.com/tmc/cc/internal/piread"
 )
 
@@ -264,10 +265,13 @@ func ReadAll(ctx context.Context, r io.Reader) ([]Entry, error) {
 	return entries, err
 }
 
-// ReadFile reads all entries from a JSONL file.
+// ReadFile reads all entries from a session file, including OTLP/JSON traces.
 func ReadFile(ctx context.Context, path string) ([]Entry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if otelread.IsSessionPath(path) {
+		return otelread.ReadFile(ctx, path)
 	}
 	if opencoderead.IsSessionPath(path) {
 		return opencoderead.ReadFile(ctx, path)
@@ -287,6 +291,12 @@ func ReadFile(ctx context.Context, path string) ([]Entry, error) {
 	}
 	defer f.Close()
 	return ReadAll(ctx, f)
+}
+
+// snapshotPath reports whether a session uses a format-specific reader.
+func snapshotPath(path string) bool {
+	return otelread.IsSessionPath(path) || opencoderead.IsSessionPath(path) || piread.IsSessionPath(path) ||
+		antigravityread.IsSessionPath(path) || geminiread.IsSessionPath(path)
 }
 
 // ErrTailInvalid also reports file invalidation from [Tail.Poll]. Reset that
@@ -314,21 +324,18 @@ var ErrTailInvalid = errors.New("tail offset invalid; reparse from start")
 // unattributed entry. Its tokens are counted either way; only their attribution
 // waits for a read that sees the whole session. ReadFileFrom returns
 // [ErrTailInvalid] when offset is past the file size or not on a line boundary;
-// the caller should reparse the whole file in that case. Opencode sessions
-// store messages in separate files: offset zero reads a full snapshot, and
-// every nonzero offset returns ErrTailInvalid because byte offsets cannot
-// track changes to those files.
+// the caller should reparse the whole file in that case. For OpenCode and
+// OTLP, offset zero reads a full snapshot. Any other offset returns
+// ErrTailInvalid because a new span or a sidecar can revise earlier entries.
 func ReadFileFrom(ctx context.Context, path string, offset int64) (entries []Entry, newOffset int64, partial *Entry, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, nil, err
 	}
-	if opencoderead.IsSessionPath(path) {
-		// Messages and parts live in separate files; the metadata file's
-		// byte offset cannot identify changes to the session.
+	if otelread.IsSessionPath(path) || opencoderead.IsSessionPath(path) {
 		if offset != 0 {
 			return nil, 0, nil, ErrTailInvalid
 		}
-		entries, err := opencoderead.ReadFile(ctx, path)
+		entries, err := ReadFile(ctx, path)
 		if err != nil {
 			return nil, 0, nil, err
 		}
@@ -404,7 +411,7 @@ func ReadFileWithOffset(ctx context.Context, path string) (entries []Entry, offs
 	if err := ctx.Err(); err != nil {
 		return nil, 0, nil, err
 	}
-	if opencoderead.IsSessionPath(path) {
+	if otelread.IsSessionPath(path) || opencoderead.IsSessionPath(path) {
 		return ReadFileFrom(ctx, path, 0)
 	}
 	if piread.IsSessionPath(path) {
@@ -577,7 +584,7 @@ func ReadSubagents(ctx context.Context, path string) ([]Entry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !strings.HasSuffix(path, ".jsonl") {
+	if !strings.HasSuffix(path, ".jsonl") || otelread.IsSessionPath(path) {
 		return nil, nil
 	}
 	subagentDir := filepath.Join(strings.TrimSuffix(path, ".jsonl"), "subagents")
@@ -655,15 +662,15 @@ func summarize(file string, entries []Entry, t *ccredact.Transcript) SessionSumm
 	return sum.s
 }
 
-// SummarizeFile summarizes the session at path without holding the decoded
-// transcript in memory: entries stream through the summary one line at a time.
+// SummarizeFile summarizes the session at path. It streams native JSONL
+// entries one at a time and uses [ReadFile] for format-specific readers.
 // It yields the same result as [ReadFile] followed by [Summarize].
 func SummarizeFile(ctx context.Context, path string) (SessionSummary, error) {
 	return summarizeFile(ctx, path, nil)
 }
 
 func summarizeFile(ctx context.Context, path string, t *ccredact.Transcript) (SessionSummary, error) {
-	if opencoderead.IsSessionPath(path) || piread.IsSessionPath(path) || antigravityread.IsSessionPath(path) || geminiread.IsSessionPath(path) {
+	if snapshotPath(path) {
 		entries, err := ReadFile(ctx, path)
 		if err != nil {
 			return SessionSummary{}, err

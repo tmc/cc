@@ -1,6 +1,7 @@
 package ccusage
 
 import (
+	"cmp"
 	"strings"
 	"sync"
 	"time"
@@ -69,9 +70,11 @@ func (r Record) Total() int { return r.Context() + r.Output }
 // An output count of 1 or 0 is Claude Code's streaming-start snapshot, not a
 // measurement: when the request has text, Output is estimated by tokenizing
 // every entry folded into it and OutputEstimated is set. This is the estimate
-// the cass collector has always applied; see [EstimateOutput].
+// the cass collector has always applied; see [EstimateOutput]. OTLP spans
+// carry the completed request's counts, so their measurements stand.
+// Entries imported from a linked transcript carry the original harness's
+// token convention even when agent names the importer.
 func FromEntries(agent string, entries []cc.Entry) []Record {
-	cacheInInput := cacheInInput(agent)
 	var (
 		recs []Record
 		msgs [][]*cc.Message // the messages folded into each record, for the estimate
@@ -104,27 +107,30 @@ func FromEntries(agent string, entries []cc.Entry) []Record {
 			r.Model, r.Vendor = m.Model, Vendor(m.Model)
 			r.RequestID = m.ID
 		}
-		if cacheInInput {
+		source := cmp.Or(e.UsageHarness, agent)
+		if cacheInInput(source) {
 			r.Input = max(0, r.Input-r.CacheRead-r.CacheCreate)
 		}
+		i := len(recs)
 		if m != nil {
-			if i := byID.Record(m, len(recs)); i < len(recs) {
-				recs[i].Input = max(recs[i].Input, r.Input)
-				recs[i].CacheRead = max(recs[i].CacheRead, r.CacheRead)
-				recs[i].CacheCreate = max(recs[i].CacheCreate, r.CacheCreate)
-				recs[i].CacheCreate5m = max(recs[i].CacheCreate5m, r.CacheCreate5m)
-				recs[i].CacheCreate1h = max(recs[i].CacheCreate1h, r.CacheCreate1h)
-				recs[i].Output = max(recs[i].Output, r.Output)
-				if recs[i].Model == "" {
-					recs[i].Model, recs[i].Vendor = r.Model, r.Vendor
-				}
-				msgs[i] = append(msgs[i], m)
-				continue
-			}
-			recs, msgs = append(recs, r), append(msgs, []*cc.Message{m})
-			continue
+			i = byID.Record(m, i)
 		}
-		recs, msgs = append(recs, r), append(msgs, nil)
+		if i == len(recs) {
+			recs, msgs = append(recs, r), append(msgs, nil)
+		} else {
+			recs[i].Input = max(recs[i].Input, r.Input)
+			recs[i].CacheRead = max(recs[i].CacheRead, r.CacheRead)
+			recs[i].CacheCreate = max(recs[i].CacheCreate, r.CacheCreate)
+			recs[i].CacheCreate5m = max(recs[i].CacheCreate5m, r.CacheCreate5m)
+			recs[i].CacheCreate1h = max(recs[i].CacheCreate1h, r.CacheCreate1h)
+			recs[i].Output = max(recs[i].Output, r.Output)
+			if recs[i].Model == "" {
+				recs[i].Model, recs[i].Vendor = r.Model, r.Vendor
+			}
+		}
+		if m != nil && source != "otlp" {
+			msgs[i] = append(msgs[i], m)
+		}
 	}
 	for i := range recs {
 		r := &recs[i]
@@ -132,6 +138,9 @@ func FromEntries(agent string, entries []cc.Entry) []Record {
 		// Keep the reported total and leave those lifetimes unknown.
 		if r.CacheCreate5m > r.CacheCreate-r.CacheCreate1h {
 			r.CacheCreate5m, r.CacheCreate1h = 0, 0
+		}
+		if len(msgs[i]) == 0 {
+			continue
 		}
 		if out, estimated := estimate(r.Output, foldedText(msgs[i])); estimated {
 			r.Output, r.OutputEstimated = out, true

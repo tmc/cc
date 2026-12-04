@@ -12,6 +12,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/tmc/cc"
+	"github.com/tmc/cc/internal/otelitem"
 )
 
 // A replay request is the producer's storage format. keep and tail describe
@@ -163,7 +164,7 @@ func (r *replays) input(q *replayRequest) ([]json.RawMessage, bool) {
 		if !ok {
 			return nil, false
 		}
-		msg, err := parseItemJSON(messages[i])
+		msg, err := otelitem.ParseJSON(messages[i])
 		if err != nil {
 			return nil, false
 		}

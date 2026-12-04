@@ -1,0 +1,54 @@
+{"resourceSpans":[{
+  "resource":{},
+  "scopeSpans":[{"scope":{"name":"synthetic-genai"},"spans":[
+    {"traceId":"11111111111111111111111111111111", "spanId":"0000000000000003", "name":"chat meter", "kind":3, "startTimeUnixNano":"5000000000", "endTimeUnixNano":"6000000000",
+     "attributes":[
+      {"key":"gen_ai.operation.name","value":{"stringValue":"chat"}},
+      {"key":"gen_ai.provider.name","value":{"stringValue":"synthetic"}},
+      {"key":"gen_ai.conversation.id","value":{"stringValue":"fixture-conversation"}},
+      {"key":"gen_ai.request.model","value":{"stringValue":"meter"}},
+      {"key":"gen_ai.response.id","value":{"stringValue":"answer-2"}},
+      {"key":"gen_ai.response.finish_reasons","value":{"arrayValue":{"values":[{"stringValue":"stop"}]}}},
+      {"key":"gen_ai.input.messages","value":{"arrayValue":{"values":[{"kvlistValue":{"values":[{"key":"role","value":{"stringValue":"user"}},{"key":"parts","value":{"arrayValue":{"values":[{"kvlistValue":{"values":[{"key":"type","value":{"stringValue":"text"}},{"key":"content","value":{"stringValue":"Measure A."}}]}}]}}}]}},{"kvlistValue":{"values":[{"key":"role","value":{"stringValue":"assistant"}},{"key":"parts","value":{"arrayValue":{"values":[{"kvlistValue":{"values":[{"key":"type","value":{"stringValue":"reasoning"}},{"key":"content","value":{"stringValue":"Use the gauge."}}]}},{"kvlistValue":{"values":[{"key":"type","value":{"stringValue":"tool_call"}},{"key":"id","value":{"stringValue":"t1"}},{"key":"name","value":{"stringValue":"gauge"}},{"key":"arguments","value":{"kvlistValue":{"values":[{"key":"sample","value":{"stringValue":"A"}}]}}}]}}]}}}]}},{"kvlistValue":{"values":[{"key":"role","value":{"stringValue":"tool"}},{"key":"parts","value":{"arrayValue":{"values":[{"kvlistValue":{"values":[{"key":"type","value":{"stringValue":"tool_call_response"}},{"key":"id","value":{"stringValue":"t1"}},{"key":"response","value":{"stringValue":"4"}}]}}]}}}]}},{"kvlistValue":{"values":[{"key":"role","value":{"stringValue":"user"}},{"key":"parts","value":{"arrayValue":{"values":[{"kvlistValue":{"values":[{"key":"type","value":{"stringValue":"text"}},{"key":"content","value":{"stringValue":"Measure A."}}]}}]}}}]}}]}}},
+      {"key":"gen_ai.output.messages","value":{"arrayValue":{"values":[{"kvlistValue":{"values":[{"key":"role","value":{"stringValue":"assistant"}},{"key":"parts","value":{"arrayValue":{"values":[{"kvlistValue":{"values":[{"key":"type","value":{"stringValue":"text"}},{"key":"content","value":{"stringValue":"Four."}}]}}]}}}]}}]}}},
+      {"key":"gen_ai.usage.input_tokens","value":{"intValue":"30"}},
+      {"key":"gen_ai.usage.cache_read.input_tokens","value":{"intValue":"2"}},
+      {"key":"gen_ai.usage.cache_write.input_tokens","value":{"intValue":"3"}},
+      {"key":"gen_ai.usage.output_tokens","value":{"intValue":"4"}}
+     ]},
+    {"traceId":"11111111111111111111111111111111", "spanId":"0000000000000001", "name":"chat meter", "kind":3, "startTimeUnixNano":"1000000000", "endTimeUnixNano":"2000000000",
+     "attributes":[
+      {"key":"gen_ai.operation.name","value":{"stringValue":"chat"}},
+      {"key":"gen_ai.provider.name","value":{"stringValue":"synthetic"}},
+      {"key":"gen_ai.conversation.id","value":{"stringValue":"fixture-conversation"}},
+      {"key":"gen_ai.request.model","value":{"stringValue":"meter"}},
+      {"key":"gen_ai.response.id","value":{"stringValue":"answer-1"}},
+      {"key":"gen_ai.response.finish_reasons","value":{"arrayValue":{"values":[{"stringValue":"tool_call"}]}}},
+      {"key":"gen_ai.input.messages","value":{"arrayValue":{"values":[{"kvlistValue":{"values":[{"key":"role","value":{"stringValue":"user"}},{"key":"parts","value":{"arrayValue":{"values":[{"kvlistValue":{"values":[{"key":"type","value":{"stringValue":"text"}},{"key":"content","value":{"stringValue":"Measure A."}}]}}]}}}]}}]}}},
+      {"key":"gen_ai.output.messages","value":{"arrayValue":{"values":[{"kvlistValue":{"values":[{"key":"role","value":{"stringValue":"assistant"}},{"key":"parts","value":{"arrayValue":{"values":[{"kvlistValue":{"values":[{"key":"type","value":{"stringValue":"reasoning"}},{"key":"content","value":{"stringValue":"Use the gauge."}}]}},{"kvlistValue":{"values":[{"key":"type","value":{"stringValue":"tool_call"}},{"key":"id","value":{"stringValue":"t1"}},{"key":"name","value":{"stringValue":"gauge"}},{"key":"arguments","value":{"kvlistValue":{"values":[{"key":"sample","value":{"stringValue":"A"}}]}}}]}}]}}}]}}]}}},
+      {"key":"gen_ai.usage.input_tokens","value":{"intValue":"10"}},
+      {"key":"gen_ai.usage.cache_read.input_tokens","value":{"intValue":"2"}},
+      {"key":"gen_ai.usage.cache_write.input_tokens","value":{"intValue":"3"}},
+      {"key":"gen_ai.usage.output_tokens","value":{"intValue":"4"}}
+     ]},
+    {"traceId":"11111111111111111111111111111111", "spanId":"0000000000000002", "name":"execute_tool gauge", "kind":1, "startTimeUnixNano":"3000000000", "endTimeUnixNano":"4000000000",
+     "attributes":[
+      {"key":"gen_ai.operation.name","value":{"stringValue":"execute_tool"}},
+      {"key":"gen_ai.provider.name","value":{"stringValue":"synthetic"}},
+      {"key":"gen_ai.conversation.id","value":{"stringValue":"fixture-conversation"}},
+      {"key":"gen_ai.tool.name","value":{"stringValue":"gauge"}},
+      {"key":"gen_ai.tool.call.id","value":{"stringValue":"t1"}},
+      {"key":"gen_ai.tool.call.arguments","value":{"kvlistValue":{"values":[{"key":"sample","value":{"stringValue":"A"}}]}}},
+      {"key":"gen_ai.tool.call.result","value":{"kvlistValue":{"values":[{"key":"content","value":{"stringValue":"4"}}]}}}
+     ]},
+    {"traceId":"11111111111111111111111111111111", "spanId":"0000000000000004", "name":"execute_tool reset", "kind":1, "startTimeUnixNano":"7000000000", "endTimeUnixNano":"8000000000", "status":{"code":2,"message":"offline"},
+     "attributes":[
+      {"key":"gen_ai.operation.name","value":{"stringValue":"execute_tool"}},
+      {"key":"gen_ai.provider.name","value":{"stringValue":"synthetic"}},
+      {"key":"gen_ai.conversation.id","value":{"stringValue":"fixture-conversation"}},
+      {"key":"gen_ai.tool.name","value":{"stringValue":"reset"}},
+      {"key":"gen_ai.tool.call.id","value":{"stringValue":"t2"}},
+      {"key":"gen_ai.tool.call.result","value":{"kvlistValue":{"values":[{"key":"content","value":{"stringValue":"offline"}}]}}}
+     ]}
+  ]}]
+}]}

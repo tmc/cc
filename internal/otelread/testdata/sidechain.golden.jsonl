@@ -1,0 +1,2 @@
+{"type":"system","sessionId":"fixture-sidechain","uuid":"22222222222222222222222222222222/0000000000000001/0","timestamp":"1970-01-01T00:00:06Z","subtype":"invoke_agent"}
+{"type":"assistant","sessionId":"fixture-sidechain","uuid":"22222222222222222222222222222222/0000000000000003/0","timestamp":"1970-01-01T00:00:04Z","isSidechain":true,"message":{"role":"assistant","content":[{"text":"Parallel measurement.","type":"text"}],"model":"meter"},"agentId":"0000000000000002","data":{"otel":{"gen_ai.provider.name":"synthetic","startTimeUnixNano":"3000000000"}}}

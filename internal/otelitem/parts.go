@@ -1,4 +1,4 @@
-package ccotel
+package otelitem
 
 import (
 	"bytes"
@@ -8,9 +8,9 @@ import (
 	"strings"
 )
 
-// genAIMessages projects provider messages onto the structured GenAI v0.1.0
+// GenAIMessages projects provider messages onto the structured GenAI v0.1.0
 // input and output message schemas. Linked records retain the provider form.
-func genAIMessages(messages []json.RawMessage, finish, summary string) ([]any, error) {
+func GenAIMessages(messages []json.RawMessage, finish, summary string) ([]any, error) {
 	out := make([]any, 0, len(messages))
 	for i, raw := range messages {
 		var m struct {
@@ -93,7 +93,7 @@ func genAIMessages(messages []json.RawMessage, finish, summary string) ([]any, e
 			msg["name"] = m.Name
 		}
 		if finish != "" {
-			msg["finish_reason"] = finishReason(finish)
+			msg["finish_reason"] = FinishReason(finish)
 		}
 		out = append(out, msg)
 	}
@@ -192,7 +192,8 @@ func copyField(dst map[string]any, key string, src map[string]any, name string) 
 	}
 }
 
-func finishReason(reason string) string {
+// FinishReason translates a provider stop reason into its GenAI equivalent.
+func FinishReason(reason string) string {
 	switch reason {
 	case "end_turn", "stop_sequence", "STOP":
 		return "stop"

@@ -6,7 +6,9 @@
 // exports metadata. [Inline]
 // includes structured GenAI messages. [Linked] writes the input and output
 // message hashes on each chat span and writes the referenced items once to
-// a second NDJSON stream. ReadLinked opens those streams for [Archive.Rebuild].
+// a second NDJSON stream. That stream also retains each normalized transcript
+// entry, including metadata and abandoned branches. ReadLinked opens the
+// streams for [Archive.Rebuild].
 //
 // In linked mode cc.input.items describes the entire request in wire order,
 // including repeated items. cc.output.items describes the response. Bodies
@@ -34,6 +36,16 @@
 // other fields are unchanged. The wrappers make literal reference-shaped
 // input unambiguous. Rebuild restores JSON values and array order. Object
 // key order and inter-token whitespace are canonicalized.
+//
+// An entry item has role "cc" and type "entry". Its content has two strings:
+// "json", the normalized cc.Entry including the spelling of its raw fields,
+// and "harness", the source of its token counts. Some content appears in both an entry and a provider request item.
+// On resources marked cc.entry.version=1, each conversation's invoke_agent
+// span carries cc.entry.items, the item hashes in original transcript order.
+// Across multiple conversations, cc.entry.export names the principal session
+// and cc.entry.order holds each row's position across the whole export.
+// Readers predating entry items cannot open these larger dictionaries.
+// Earlier archives retain request items but lack the original entry sequence.
 //
 // Trace IDs are the first 16 bytes of SHA-256(session ID). Span IDs are the
 // first eight bytes of SHA-256 over the compact Go JSON string array
