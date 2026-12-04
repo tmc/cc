@@ -4,10 +4,14 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 func TestSSEBrokerDisconnectsSlowClient(t *testing.T) {
@@ -152,5 +156,54 @@ func TestFileWatcherScheduleCancelLeavesQueued(t *testing.T) {
 	// pulled-and-dropped.
 	if _, ok := fw.queued["/p/second.jsonl"]; !ok {
 		t.Fatal("queued batch was dropped on cancellation instead of being left intact")
+	}
+}
+
+func TestFileWatcherMemoryChanges(t *testing.T) {
+	projects := filepath.Join(t.TempDir(), "projects")
+	// The project name can itself be a session path segment.
+	project := filepath.Join(projects, "subagents")
+	memory := filepath.Join(project, "memory")
+	topic := filepath.Join(memory, "topic")
+	if err := os.MkdirAll(topic, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var indexed []string
+	fw, err := NewFileWatcher(NewSSEBroker(), slog.New(slog.NewTextHandler(io.Discard, nil)), func(ctx context.Context, paths []string) (int, error) {
+		indexed = paths
+		return 0, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fw.w.Close()
+	tests := []struct {
+		path string
+		op   fsnotify.Op
+		want string
+	}{
+		{filepath.Join(memory, "MEMORY.md"), fsnotify.Write, memory},
+		{filepath.Join(topic, "note.md"), fsnotify.Create, memory},
+		{filepath.Join(topic, "note.md"), fsnotify.Remove, memory},
+		{topic, fsnotify.Create, memory},
+		{filepath.Join(memory, "removed"), fsnotify.Rename, memory},
+		{memory, fsnotify.Remove, memory},
+		{project, fsnotify.Create, memory},
+		{filepath.Join(memory, "note.md"), fsnotify.Chmod, ""},
+		{filepath.Join(memory, "note.txt"), fsnotify.Write, ""},
+		{filepath.Join(project, "other", "memory", "note.md"), fsnotify.Write, ""},
+		{filepath.Join(project, "note.md"), fsnotify.Write, ""},
+		{filepath.Join(projects+"-other", "proj", "memory", "note.md"), fsnotify.Write, ""},
+		{filepath.Join(project, "session.jsonl"), fsnotify.Write, filepath.Join(project, "session.jsonl")},
+	}
+	for _, tt := range tests {
+		got := fw.changedPath(projects, fsnotify.Event{Name: tt.path, Op: tt.op})
+		if got != tt.want {
+			t.Errorf("changedPath(%s %s) = %q, want %q", tt.op, tt.path, got, tt.want)
+		}
+	}
+	fw.processPending(t.Context(), map[string]struct{}{memory: {}})
+	if len(indexed) != 1 || indexed[0] != memory {
+		t.Errorf("reindex paths = %q, want %q", indexed, memory)
 	}
 }

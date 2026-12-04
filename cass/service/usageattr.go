@@ -71,7 +71,7 @@ func (a *repoAttributor) attribute(sessions []cass.Session) {
 	unplaced := make([]int, 0, len(sessions))
 	for i := range sessions {
 		sess := &sessions[i]
-		if len(sess.Usage) == 0 {
+		if len(sess.Usage) == 0 && len(sess.Decisions) == 0 {
 			continue
 		}
 		dir, how := a.resolve(sess)

@@ -44,6 +44,23 @@ func redactSession(r *ccredact.Redactor, s cass.Session) cass.Session {
 			redactStrings(r, &gate.Name, &gate.Status, &gate.Source, &gate.Evidence)
 		})
 	})
+	s.Decisions = copyEdit(s.Decisions, func(d *cass.Decision) {
+		d.Sidechain = storedSourcePath(r, d.Sidechain)
+		if d.Kind == "question" && d.Answer != "" {
+			// AskUserQuestion keys its answers by prompt. Preserve the
+			// JSON field rules for prompts such as "password" before the
+			// relational index separates the prompt and answer.
+			raw, _ := json.Marshal(map[string]string{d.Text: d.Answer})
+			clean, _ := r.JSON(raw)
+			var answer map[string]string
+			json.Unmarshal(clean, &answer)
+			d.Answer = answer[d.Text]
+		}
+		redactStrings(r, &d.EntryUUID, &d.Kind, &d.Text, &d.Answer, &d.Notes, &d.Author)
+		d.Options = copyEdit(d.Options, func(o *cass.DecisionOption) {
+			redactStrings(r, &o.Label, &o.Description)
+		})
+	})
 	s.Skills = copyEdit(s.Skills, func(sk *cass.SkillUse) {
 		redactStrings(r, &sk.Name, &sk.Path, &sk.Source, &sk.Kind)
 		sk.Evidence = copyEdit(sk.Evidence, func(text *string) { redactStrings(r, text) })

@@ -34,6 +34,11 @@ func (x Redactor) rules() *Rules {
 	return Builtin()
 }
 
+// WithholdFile reports whether the file's contents should be withheld in full.
+func (x Redactor) WithholdFile(path string) bool {
+	return x.rules().withhold(path, "") != ""
+}
+
 // String redacts s and counts the substitutions made.
 func (x Redactor) String(s string) (string, Counts) {
 	c := make(Counts)

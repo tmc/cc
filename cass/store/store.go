@@ -374,7 +374,7 @@ func (s *DB) migrate() error {
 
 	` + workflowsSchema + `
 
-	` + sessionSkillsSchema + `
+	` + sessionSkillsSchema + decisionsSchema + memorySchema + `
 
 	` + jobsAgentsSchema + `
 
@@ -776,6 +776,12 @@ func (s *DB) IndexSessions(ctx context.Context, sessions []cass.Session) (int, e
 		}
 
 		if err := writeSessionFriction(ctx, tx, sess.ID, sess.Friction); err != nil {
+			return 0, err
+		}
+		if err := writeSessionDecisions(ctx, tx, sess.ID, sess.Decisions); err != nil {
+			return 0, err
+		}
+		if err := replaceMemoryReads(ctx, tx, sess.ID, sess.MemoryProject, sess.MemoryReads); err != nil {
 			return 0, err
 		}
 		if err := writeSessionSkills(ctx, tx, skillStmt, sess.ID, sess.Agent, sess.Skills); err != nil {
@@ -1441,6 +1447,7 @@ func deleteSessions(ctx context.Context, tx *sql.Tx, ids string, hours map[int64
 	for _, tableKey := range []string{
 		"subagent_runs WHERE parent_session_id", "workflows WHERE parent_session_id",
 		"session_skills WHERE session_id", "artifact_events WHERE session_id",
+		"session_decisions WHERE session_id", "session_memory_projects WHERE session_id", "session_memory_reads WHERE session_id",
 		"usage_events WHERE session_id", "session_links WHERE session_id", "session_mapping WHERE cass_session",
 	} {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+tableKey+ids, args...); err != nil {

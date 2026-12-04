@@ -183,7 +183,17 @@ func (s *Service) Index(ctx context.Context, force bool, extraPaths ...string) (
 
 	var since time.Time
 	if !force {
-		if ts, err := s.store.Meta(ctx, "last_indexed_at"); err == nil && ts != "" {
+		// Pre-decision indexes have an mtime cursor but no decision or memory
+		// read rows. Walk those sources once before trusting the cursor.
+		version, err := s.store.Meta(ctx, "decision_memory_version")
+		if err != nil {
+			return 0, err
+		}
+		if version == "1" {
+			ts, err := s.store.Meta(ctx, "last_indexed_at")
+			if err != nil {
+				return 0, err
+			}
 			since = scanSince(ts, start)
 		}
 	}
@@ -198,6 +208,9 @@ func (s *Service) Index(ctx context.Context, force bool, extraPaths ...string) (
 		return total, err
 	}
 
+	if err := s.indexDetectedMemory(ctx, extraPaths); err != nil {
+		return total, err
+	}
 	if force {
 		// Attribution reuses known repositories. Rewrite their stored paths and
 		// labels as well as those of the sessions that referred to them.
@@ -222,6 +235,9 @@ func (s *Service) Index(ctx context.Context, force bool, extraPaths ...string) (
 		return total, fmt.Errorf("set last_indexed_at: %w", err)
 	}
 
+	if err := s.store.SetMeta(ctx, "decision_memory_version", "1"); err != nil {
+		return total, fmt.Errorf("record decision and memory index version: %w", err)
+	}
 	return total, nil
 }
 
@@ -605,6 +621,7 @@ func (s *Service) IndexRoots(ctx context.Context, paths []string) (int, error) {
 		paths     []string
 	}
 
+	scopes := make(map[memoryScope]bool)
 	groups := map[string]*pathGroup{}
 	spools := s.otlpDirs()
 	for _, path := range paths {
@@ -619,6 +636,13 @@ func (s *Service) IndexRoots(ctx context.Context, paths []string) (int, error) {
 			col = collectorForPath(path)
 		}
 		if col.Name() == "claude-code" {
+			if m, c := s.memoryScope(path); c != nil {
+				scopes[m] = true
+				if m.containsMemoryPath(path) {
+					continue
+				}
+				col = c
+			}
 			if info, err := os.Stat(path); err == nil && !info.IsDir() {
 				path = filepath.Dir(path)
 			}
@@ -660,7 +684,7 @@ func (s *Service) IndexRoots(ctx context.Context, paths []string) (int, error) {
 		total += n
 	}
 
-	return total, nil
+	return total, s.indexMemory(ctx, scopes)
 }
 
 // IndexPaths re-indexes session files by their parent directories.
@@ -690,6 +714,7 @@ func (s *Service) IndexPaths(ctx context.Context, filePaths []string) (int, erro
 		dirs      map[string]struct{}
 	}
 
+	scopes := make(map[memoryScope]bool)
 	groups := map[string]*pathGroup{}
 	spools := s.otlpDirs()
 	for _, path := range filePaths {
@@ -697,6 +722,10 @@ func (s *Service) IndexPaths(ctx context.Context, filePaths []string) (int, erro
 		// file: those are folded into the parent, never indexed standalone, and
 		// rooting the walk inside subagents/ would index nothing. This makes the
 		// parent's folded agent content refresh when only an agent file changes.
+		if m, _ := s.memoryScope(path); m.containsMemoryPath(path) {
+			scopes[m] = true
+			continue
+		}
 		var col cass.Collector
 		if root := spoolForPath(spools, path); root != "" {
 			col = &collector.OTLP{}
@@ -704,6 +733,11 @@ func (s *Service) IndexPaths(ctx context.Context, filePaths []string) (int, erro
 		} else {
 			path = ParentSessionPath(path)
 			col = collectorForPath(path)
+			if col.Name() == "claude-code" {
+				if _, c := s.memoryScope(path); c != nil {
+					col = c
+				}
+			}
 		}
 		name := col.Name()
 		g := groups[name]
@@ -763,7 +797,7 @@ func (s *Service) IndexPaths(ctx context.Context, filePaths []string) (int, erro
 		total += n
 	}
 
-	return total, nil
+	return total, s.indexMemory(ctx, scopes)
 }
 
 func (s *Service) scanIndexPaths(ctx context.Context, col cass.Collector, cfg cass.ScanConfig, out chan<- cass.Session) error {

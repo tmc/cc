@@ -67,6 +67,9 @@ func TestIndexPassesCursorFloor(t *testing.T) {
 	col := &sinceCollector{fileTime: now.Add(-90 * 24 * time.Hour)}
 	svc := newTestService(t, col)
 
+	if err := svc.store.SetMeta(ctx, "decision_memory_version", "1"); err != nil {
+		t.Fatal(err)
+	}
 	ts := strconv.FormatInt(cursor.Unix(), 10)
 	if err := svc.store.SetMeta(ctx, "last_indexed_at", ts); err != nil {
 		t.Fatal(err)

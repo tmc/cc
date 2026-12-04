@@ -143,7 +143,7 @@ func (b *SSEBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // ReindexFunc is called by the file watcher to incrementally re-index changed files.
 type ReindexFunc func(ctx context.Context, paths []string) (int, error)
 
-// FileWatcher watches session files and publishes SSE events on changes.
+// FileWatcher watches sessions and Claude project memories for changes.
 // When a ReindexFunc is set, it re-indexes changed files before publishing.
 type FileWatcher struct {
 	broker  *SSEBroker
@@ -241,20 +241,12 @@ func (fw *FileWatcher) Start(ctx context.Context) {
 			if !ok {
 				return
 			}
-			if !isSessionWatchFile(event.Name) {
-				// Watch new directories (including subagent dirs).
-				if event.Has(fsnotify.Create) {
-					if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
-						fw.w.Add(event.Name)
-					}
-				}
-				continue
-			}
-			if !event.Has(fsnotify.Create) && !event.Has(fsnotify.Write) {
+			path := fw.changedPath(root, event)
+			if path == "" {
 				continue
 			}
 
-			pending[event.Name] = struct{}{}
+			pending[path] = struct{}{}
 			if debounce == nil {
 				debounce = time.NewTimer(500 * time.Millisecond)
 				debounceC = debounce.C
@@ -282,6 +274,54 @@ func (fw *FileWatcher) Start(ctx context.Context) {
 			fw.schedule(ctx, files)
 		}
 	}
+}
+
+// changedPath registers newly arrived directories and returns the path to
+// reindex. Memory files share one snapshot per project. Queue its directory
+// even when the file or directory that triggered the event no longer exists.
+func (fw *FileWatcher) changedPath(projects string, event fsnotify.Event) string {
+	path := event.Name
+	dir := watchedMemoryDir(projects, path)
+	if event.Has(fsnotify.Create) {
+		if info, err := os.Lstat(path); err == nil && info.IsDir() {
+			if err := fw.addDirRecursive(path); err != nil {
+				fw.log.Warn("watch dir", "path", path, "err", err)
+			}
+			// A project moved into the tree may already contain memories.
+			if filepath.Dir(path) == projects {
+				memory := filepath.Join(path, "memory")
+				if info, err := os.Lstat(memory); err == nil && info.IsDir() {
+					return memory
+				}
+			}
+			return dir
+		}
+	}
+	if dir != "" {
+		// A removed subtree can contain Markdown files, even if its own
+		// name has no .md suffix. Its type is no longer observable.
+		if event.Has(fsnotify.Remove) || event.Has(fsnotify.Rename) ||
+			(filepath.Ext(path) == ".md" && (event.Has(fsnotify.Write) || event.Has(fsnotify.Create))) {
+			return dir
+		}
+		return ""
+	}
+	if isSessionWatchFile(path) && (event.Has(fsnotify.Create) || event.Has(fsnotify.Write)) {
+		return path
+	}
+	return ""
+}
+
+func watchedMemoryDir(projects, path string) string {
+	rel, err := filepath.Rel(projects, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return ""
+	}
+	project, rest, _ := strings.Cut(filepath.ToSlash(rel), "/")
+	if rest == "memory" || strings.HasPrefix(rest, "memory/") {
+		return filepath.Join(projects, project, "memory")
+	}
+	return ""
 }
 
 // schedule runs processPending under a single-flight guard. If a run is
@@ -402,7 +442,10 @@ func (fw *FileWatcher) processPending(ctx context.Context, files map[string]stru
 	// Deduplicate: map subagent files to parent session paths for reindexing.
 	parentPaths := make(map[string]struct{})
 	for f := range files {
-		parentPaths[parentSessionPath(f)] = struct{}{}
+		if isSessionWatchFile(f) {
+			f = parentSessionPath(f)
+		}
+		parentPaths[f] = struct{}{}
 	}
 
 	var paths []string

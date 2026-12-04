@@ -39,3 +39,12 @@ func ExampleCounts_Total() {
 	fmt.Println(c.Total())
 	// Output: 3
 }
+
+func ExampleRedactor_WithholdFile() {
+	x := ccredact.Redactor{}
+	fmt.Println(x.WithholdFile("config/.env"))
+	fmt.Println(x.WithholdFile("docs/notes.md"))
+	// Output:
+	// true
+	// false
+}
