@@ -5,6 +5,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tmc/cc/internal/ccmodel"
+	"github.com/tmc/cc/internal/toolresult"
 )
 
 // A Turn is one human prompt and the agent's work in reply: the structured
@@ -59,8 +60,8 @@ func Turns(entries []ccmodel.Entry, opts TurnsOptions) []Turn {
 		return &turns[len(turns)-1]
 	}
 	add := func(s Step) { t := cur(); t.Steps = append(t.Steps, s) }
-	pending := make(map[string][2]int) // tool_use ID → turn, step index
-	explore := -1                      // step index of the open Explored group in the current turn
+	pending := make(toolresult.Pending[[2]int]) // tool_use ID → turn, step index
+	explore := -1                               // step index of the open Explored group in the current turn
 	closeExplore := func() { explore = -1 }
 	prompts := make(map[string]bool) // prompt texts already turned into turns
 
@@ -92,11 +93,10 @@ func Turns(entries []ccmodel.Entry, opts TurnsOptions) []Turn {
 			// results, then treat only the text blocks as a prompt.
 			{
 				for _, tr := range e.Message.ToolResults() {
-					at, ok := pending[tr.ToolUseID]
+					at, ok := pending.Take(e, tr.ToolUseID)
 					if !ok {
 						continue
 					}
-					delete(pending, tr.ToolUseID)
 					s := &turns[at[0]].Steps[at[1]]
 					s.Pending = false
 					s.Failed = tr.IsError
@@ -107,7 +107,7 @@ func Turns(entries []ccmodel.Entry, opts TurnsOptions) []Turn {
 				continue
 			}
 			closeExplore()
-			txt := userText(promptText(e.Message))
+			txt := userText(PromptText(e.Message))
 			if e.IsSidechain && e.AgentID != "" {
 				if txt != "" {
 					add(Step{Kind: "text", Agent: e.AgentID, Text: "Prompt: " + txt})
@@ -190,7 +190,7 @@ func Turns(entries []ccmodel.Entry, opts TurnsOptions) []Turn {
 							items = append(items, q.question)
 						}
 						add(Step{Kind: "questions", Items: items, Agent: agent, ToolUseID: blk.ID})
-						pending[blk.ID] = [2]int{len(turns) - 1, len(cur().Steps) - 1}
+						pending.Add(e, blk.ID, [2]int{len(turns) - 1, len(cur().Steps) - 1})
 						continue
 					}
 					cmd := blk.BashCommand()
@@ -212,7 +212,7 @@ func Turns(entries []ccmodel.Entry, opts TurnsOptions) []Turn {
 					line, name := callLine(blk, cmd, st)
 					add(Step{Kind: "tool", Tool: name, Title: line, Command: cmd, Pending: true,
 						Agent: agent, ToolUseID: blk.ID})
-					pending[blk.ID] = [2]int{len(turns) - 1, len(cur().Steps) - 1}
+					pending.Add(e, blk.ID, [2]int{len(turns) - 1, len(cur().Steps) - 1})
 				case "image":
 					closeExplore()
 					add(Step{Kind: "image", Agent: agent})
@@ -265,10 +265,10 @@ func clipRunes(s string, n int) string {
 	return string([]rune(s)[:n-1]) + "…"
 }
 
-// promptText is the text a user entry contributes as a prompt: the message
+// PromptText is the text a user entry contributes as a prompt: the message
 // itself when it is a string, else its text blocks, with harness
 // <system-reminder> blocks removed.
-func promptText(m *ccmodel.Message) string {
+func PromptText(m *ccmodel.Message) string {
 	txt := m.TextContent()
 	if blocks := m.ContentBlocks(); blocks != nil {
 		var parts []string
@@ -318,7 +318,7 @@ func placeRequestPrompts(entries []ccmodel.Entry) []ccmodel.Entry {
 	have := make(map[string]bool) // prompts the session records as entries
 	for _, e := range entries {
 		if e.Type == "user" && e.Message != nil && !e.Message.IsToolResultOnly() {
-			have[promptText(e.Message)] = true
+			have[PromptText(e.Message)] = true
 		}
 	}
 	blobs := make(map[string]ccmodel.Entry)
@@ -338,7 +338,7 @@ func placeRequestPrompts(entries []ccmodel.Entry) []ccmodel.Entry {
 			continue
 		case "api-request":
 			for _, h := range e.Tail {
-				if b, ok := blobs[h]; ok && !have[promptText(b.Message)] {
+				if b, ok := blobs[h]; ok && !have[PromptText(b.Message)] {
 					delete(blobs, h) // a retried request lists the blob again
 					b.Timestamp = e.Timestamp
 					out = append(out, b)

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/tmc/cc"
+	"github.com/tmc/cc/internal/modelrequest"
 	"github.com/tmc/tokencount/anthropictokenizer"
 )
 
@@ -65,19 +66,15 @@ func (r Record) Total() int { return r.Context() + r.Output }
 // measurement: when the request has text, Output is estimated by tokenizing
 // every entry folded into it and OutputEstimated is set. This is the estimate
 // the cass collector has always applied; see [EstimateOutput].
-// syntheticModel is the model Claude Code stamps on a message it wrote
-// itself rather than received from a provider.
-const syntheticModel = "<synthetic>"
-
 func FromEntries(agent string, entries []cc.Entry) []Record {
 	cacheInInput := cacheInInput(agent)
 	var (
 		recs []Record
 		msgs [][]*cc.Message // the messages folded into each record, for the estimate
-		byID = make(map[string]int)
+		byID = make(modelrequest.Index)
 	)
 	for _, e := range entries {
-		m, u := usageOf(e)
+		m, u := modelrequest.Usage(e)
 		if u == nil {
 			continue
 		}
@@ -93,13 +90,6 @@ func FromEntries(agent string, entries []cc.Entry) []Record {
 			Output:      u.OutputTokens,
 		}
 		if m != nil {
-			if m.Model == syntheticModel {
-				// Claude Code writes an assistant message of its own when it
-				// has something to say without asking the model -- a rate
-				// limit notice, an API error. Its usage is all zeros and its
-				// text is not a completion, so it is not a request.
-				continue
-			}
 			r.Model, r.Vendor = m.Model, Vendor(m.Model)
 			r.RequestID = m.ID
 		}
@@ -107,7 +97,7 @@ func FromEntries(agent string, entries []cc.Entry) []Record {
 			r.Input = max(0, r.Input-r.CacheRead-r.CacheCreate)
 		}
 		if m != nil {
-			if i, ok := byID[m.ID]; ok {
+			if i := byID.Record(m, len(recs)); i < len(recs) {
 				recs[i].Input = max(recs[i].Input, r.Input)
 				recs[i].CacheRead = max(recs[i].CacheRead, r.CacheRead)
 				recs[i].CacheCreate = max(recs[i].CacheCreate, r.CacheCreate)
@@ -117,9 +107,6 @@ func FromEntries(agent string, entries []cc.Entry) []Record {
 				}
 				msgs[i] = append(msgs[i], m)
 				continue
-			}
-			if m.ID != "" {
-				byID[m.ID] = len(recs)
 			}
 			recs, msgs = append(recs, r), append(msgs, []*cc.Message{m})
 			continue
@@ -132,23 +119,6 @@ func FromEntries(agent string, entries []cc.Entry) []Record {
 		}
 	}
 	return recs
-}
-
-// usageOf returns the usage one entry reports and the assistant message it
-// belongs to, or a nil usage when the entry is not a request. The message is
-// nil for a token_count entry the reader could not attach to an assistant
-// entry; see [FromEntries].
-func usageOf(e cc.Entry) (*cc.Message, *cc.Usage) {
-	if m := e.Message; m != nil {
-		if m.Role == "assistant" && m.Usage != nil {
-			return m, m.Usage
-		}
-		return nil, nil
-	}
-	if e.Type == "system" && e.Subtype == "token_count" {
-		return nil, e.Usage
-	}
-	return nil, nil
 }
 
 // foldedText joins the text of every message folded into one record. Claude

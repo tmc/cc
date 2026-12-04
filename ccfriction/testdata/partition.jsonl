@@ -1,0 +1,14 @@
+{"type":"user","sessionId":"example","uuid":"first","message":{"role":"user","content":"Try the sample."}}
+{"type":"assistant","uuid":"calls","message":{"role":"assistant","id":"m1","usage":{"output_tokens":2},"content":[{"type":"tool_use","id":"pass","name":"Bash","input":{"command":"print status"}},{"type":"tool_use","id":"fail","name":"Bash","input":{"command":"check","limit":9007199254740993}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"pass","content":"ok"}]},"toolUseResult":{"success":true,"stderr":"error: synthetic negative control"}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"fail","is_error":true,"content":"Exit code 7\ncheck failed"}]}}
+{"type":"assistant","message":{"role":"assistant","id":"m1","usage":{"output_tokens":2},"content":[{"type":"tool_use","id":"retry","name":"Bash","input":{"limit":9007199254740993,"command":"check"}},{"type":"tool_use","id":"deny","name":"Write","input":{}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"retry","content":"ok"}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"deny","is_error":true,"content":"The tool use was rejected."},{"type":"text","text":"The tool use was rejected."}]},"toolUseResult":"User rejected tool use"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"cancel","name":"Read"}]}}
+{"type":"user","uuid":"break","message":{"role":"user","content":"[Request interrupted by user for tool use]"}}
+{"type":"system","subtype":"compact_boundary","uuid":"compact","compactMetadata":{"trigger":"auto","preTokens":497}}
+{"type":"assistant","isApiErrorMessage":true,"uuid":"api","message":{"role":"assistant","model":"<synthetic>","usage":{"output_tokens":0},"content":"Quota exhausted."}}
+{"type":"api-request-blob","isApiErrorMessage":true,"message":{"role":"assistant","usage":{"output_tokens":2},"content":[{"type":"tool_use","id":"copy","name":"Read"}]}}
+{"type":"user","uuid":"redirect","message":{"role":"user","content":"No, use the sample directory."}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"pending","name":"Read"}]}}
