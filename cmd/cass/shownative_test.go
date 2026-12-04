@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,6 +10,15 @@ import (
 
 	"github.com/tmc/cc"
 )
+
+func walkShowEntries(ctx context.Context, path string, first int, want func(int) bool, visit func(int, []cc.Entry) bool) error {
+	f, err := openShowFile(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return walkShowFile(ctx, f, first, want, visit)
+}
 
 func TestShowNativeSourceOrdinals(t *testing.T) {
 	tests := []struct {

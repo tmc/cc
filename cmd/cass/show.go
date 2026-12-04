@@ -29,6 +29,8 @@ const (
 
 type showOptions struct {
 	Around, From *int
+	EntryUUID    string
+	Sidechain    string
 	Context      int
 	MaxChars     int
 	Full, Redact bool
@@ -39,11 +41,19 @@ func runShow(ctx context.Context, svc *service.Service, args []string, w io.Writ
 	fs := flag.NewFlagSet("show", flag.ContinueOnError)
 	around := fs.Int("around", 0, "center the range on this entry (zero-based)")
 	from := fs.Int("from", 0, "start at this entry (zero-based)")
-	fs.IntVar(&opts.Context, "context", showDefaultContext, "entries on each side of -around")
+	fs.StringVar(&opts.Sidechain, "sidechain", "", "relative child transcript from the indexed decision")
+	fs.Func("entry", "center the range on the entry with this UUID", func(id string) error {
+		if strings.TrimSpace(id) == "" {
+			return errors.New("empty entry UUID")
+		}
+		opts.EntryUUID = id
+		return nil
+	})
+	fs.IntVar(&opts.Context, "context", showDefaultContext, "entries on each side of -around or -entry")
 	fs.IntVar(&opts.MaxChars, "max-chars", showDefaultChars, "maximum transcript characters per page")
 	fs.BoolVar(&opts.Full, "full", false, "expand folded tool results")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: cass show <id> [-around seq -context n | -from seq] [-full] [-max-chars n]")
+		fmt.Fprintln(fs.Output(), "usage: cass show <id> [-around seq | -entry uuid | -from seq] [-sidechain child] [-context n] [-full] [-max-chars n]")
 		fs.PrintDefaults()
 	}
 	var ids []string
@@ -69,8 +79,8 @@ func runShow(ctx context.Context, svc *service.Service, args []string, w io.Writ
 			hasContext = true
 		}
 	})
-	if hasContext && opts.Around == nil {
-		return errors.New("-context requires -around")
+	if hasContext && opts.Around == nil && opts.EntryUUID == "" {
+		return errors.New("-context requires -around or -entry")
 	}
 	page, err := readSession(ctx, svc, ids[0], opts)
 	if err != nil {
@@ -83,26 +93,19 @@ func runShow(ctx context.Context, svc *service.Service, args []string, w io.Writ
 // readSession opens the source named by the index. A sequence number refers
 // to one source record in that file, independent of adjacent sidechain files.
 func readSession(ctx context.Context, svc *service.Service, id string, opts showOptions) (string, error) {
-	first, last := 0, math.MaxInt
 	switch {
 	case opts.From != nil && opts.Around != nil:
 		return "", errors.New("around and from are mutually exclusive")
+	case opts.EntryUUID != "" && (opts.From != nil || opts.Around != nil):
+		return "", errors.New("entry UUID cannot be combined with around or from")
 	case opts.Context < 0:
 		return "", errors.New("context must be non-negative")
 	case opts.MaxChars < 1 || opts.MaxChars > showMaxChars:
 		return "", fmt.Errorf("max-chars must be between 1 and %d", showMaxChars)
-	case opts.Around != nil:
-		n := *opts.Around
-		if n < 0 {
-			return "", errors.New("around must be non-negative")
-		}
-		first = max(0, n-opts.Context)
-		last = n + min(opts.Context, math.MaxInt-n)
-	case opts.From != nil:
-		first = *opts.From
-		if first < 0 {
-			return "", errors.New("from must be non-negative")
-		}
+	case opts.Around != nil && *opts.Around < 0:
+		return "", errors.New("around must be non-negative")
+	case opts.From != nil && *opts.From < 0:
+		return "", errors.New("from must be non-negative")
 	}
 
 	path, err := svc.SourcePath(ctx, id)
@@ -111,6 +114,45 @@ func readSession(ctx context.Context, svc *service.Service, id string, opts show
 	}
 	if path == "" {
 		return "", errors.New("session has no transcript path")
+	}
+
+	var f *os.File
+	if opts.Sidechain != "" {
+		found, err := svc.HasDecisionSource(ctx, id, opts.Sidechain, opts.EntryUUID)
+		if err != nil {
+			return "", fmt.Errorf("look up decision source: %w", err)
+		}
+		if !found {
+			return "", errors.New("no indexed decision at that sidechain and entry UUID")
+		}
+		f, err = openSidechain(path, opts.Sidechain)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		f, err = openShowFile(path)
+		if err != nil {
+			return "", err
+		}
+	}
+	defer f.Close()
+	if opts.EntryUUID != "" {
+		seq, err := showEntrySequence(ctx, f, opts.EntryUUID)
+		if err != nil {
+			return "", err
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return "", err
+		}
+		opts.Around = &seq
+	}
+	first, last := 0, math.MaxInt
+	if opts.Around != nil {
+		n := *opts.Around
+		first = max(0, n-opts.Context)
+		last = n + min(opts.Context, math.MaxInt-n)
+	} else if opts.From != nil {
+		first = *opts.From
 	}
 
 	var page strings.Builder
@@ -154,11 +196,33 @@ func readSession(ctx context.Context, svc *service.Service, id string, opts show
 		fmt.Fprintf(&page, "truncated: %d\nnext: %d\n", seq, seq+1)
 		return false
 	}
-	err = walkShowEntries(ctx, path, first, want, visit)
+	err = walkShowFile(ctx, f, first, want, visit)
 	if err != nil {
 		return "", err
 	}
 	return page.String(), renderErr
+}
+
+// showEntrySequence resolves the UUID in the source file itself. A normalized
+// transcript can omit records, so its slice offsets cannot identify a range.
+func showEntrySequence(ctx context.Context, f *os.File, uuid string) (int, error) {
+	found := -1
+	err := walkShowFile(ctx, f, 0, func(int) bool { return true }, func(seq int, entries []cc.Entry) bool {
+		for _, e := range entries {
+			if e.UUID == uuid {
+				found = seq
+				return false
+			}
+		}
+		return true
+	})
+	if err != nil {
+		return 0, err
+	}
+	if found < 0 {
+		return 0, fmt.Errorf("entry UUID %q not found in session", uuid)
+	}
+	return found, nil
 }
 
 // Decode only inline data: cc.ReadFile expands tool output from file paths

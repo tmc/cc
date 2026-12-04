@@ -59,9 +59,10 @@ var mcpFilters = strings.Fields("agent workspace repo team skill goal_status aft
 var cassTools = []mcpTool{
 	{"list_sessions", "List indexed sessions, newest activity first. Pass next_cursor with the same filters to continue.", mcpFilters, nil},
 	{"search", "Search indexed sessions by full text, ranked by relevance. Hits include snippets. Pass next_cursor with the same query and filters to continue.", append([]string{"query"}, mcpFilters...), []string{"query"}},
-	{"read_session", "Read indexed transcript entries. Supply either around or from. Sequence numbers start at zero per source file. Continue from the sequence on the next: line.", strings.Fields("session_id around context from full max_chars"), []string{"session_id"}},
+	{"read_session", "Read indexed transcript entries. Choose a source sequence (around or from) or an entry_uuid. For a sidechain decision, pass its sidechain and its entry_uuid when present. Sequence numbers start at zero per source file.", strings.Fields("session_id entry_uuid sidechain around context from full max_chars"), []string{"session_id"}},
 	{"usage", "Report indexed token usage in one of eight views. The window covers whole UTC days.", strings.Fields("view unit days until limit agent repo model"), nil},
 	{"goals", "List observed objectives, their effective status and completion gates.", strings.Fields("status limit"), nil},
+	{"decisions", "List questions, plan decisions and goal gates, newest first. Pass session_id and any entry_uuid and sidechain fields to read_session to inspect the source.", strings.Fields("repo session_id after before cursor limit"), nil},
 	{"skills", "List skills used across sessions, or list the sessions that used a named skill.", strings.Fields("skill agent workspace limit"), nil},
 	{"workflows", "List indexed workflow runs, optionally filtered by their parent session and status.", strings.Fields("session_id status limit"), nil},
 }
@@ -94,13 +95,15 @@ var mcpParams = map[string]mcpParam{
 	"team":        mcpString("Team name.", 1, 256),
 	"skill":       mcpString("Skill name, glob, or path substring.", 1, 1024),
 	"goal_status": mcpString("Effective goal status.", 1, 128),
-	"after":       mcpString("Session start at or after this RFC 3339 timestamp.", 1, 64),
-	"before":      mcpString("Session start at or before this RFC 3339 timestamp.", 1, 64),
+	"after":       mcpString("Session start or decision time at or after this RFC 3339 timestamp.", 1, 64),
+	"before":      mcpString("Session start at or before this RFC 3339 timestamp, or decision time strictly before it.", 1, 64),
 	"cursor":      mcpInt("Offset returned as next_cursor in the previous page.", 0, 1<<31-1),
 	"limit":       mcpInt("Maximum rows to return (default 20).", 1, 50),
 	"session_id":  mcpString("Exact indexed session ID.", 1, 4096),
+	"entry_uuid":  mcpString("Center the range on this exact transcript entry UUID.", 1, 4096),
+	"sidechain":   mcpString("Relative child transcript returned with an indexed decision.", 1, 4096),
 	"around":      mcpInt("Center the range on this zero-based entry.", 0, 1<<31-1),
-	"context":     mcpInt("Entries on either side of around (default 3).", 0, 100),
+	"context":     mcpInt("Entries on either side of around or entry_uuid (default 3).", 0, 100),
 	"from":        mcpInt("First entry to return (default 0).", 0, 1<<31-1),
 	"full":        {Type: "boolean", Description: "Include full tool output, subject to the character limit."},
 	"max_chars":   mcpInt("Maximum transcript characters, excluding continuation metadata (default 8192).", 1, mcpMaxChars),
@@ -122,8 +125,14 @@ func (t mcpTool) schema() map[string]any {
 		input["required"] = t.required
 	}
 	if t.name == "read_session" {
-		input["not"] = map[string]any{"required": []string{"around", "from"}}
-		input["dependentRequired"] = map[string][]string{"context": {"around"}}
+		input["not"] = map[string]any{"anyOf": []map[string][]string{
+			{"required": {"around", "from"}},
+			{"required": {"entry_uuid", "from"}},
+			{"required": {"entry_uuid", "around"}},
+		}}
+		input["dependentSchemas"] = map[string]any{"context": map[string]any{"anyOf": []map[string][]string{
+			{"required": {"around"}}, {"required": {"entry_uuid"}},
+		}}}
 	}
 	return map[string]any{"name": t.name, "description": t.description, "inputSchema": input,
 		"annotations": map[string]bool{"readOnlyHint": true}}
@@ -293,6 +302,8 @@ func (r *mcpReader) call(ctx context.Context, name string, raw, _ json.RawMessag
 			reply.mcpResult, err = mcpUsage(ctx, r.svc, a)
 		case "goals":
 			reply.mcpResult, err = mcpGoals(ctx, r.svc, a)
+		case "decisions":
+			reply.mcpResult, err = mcpDecisions(ctx, r.svc, a)
 		case "skills":
 			reply.mcpResult, err = mcpSkills(ctx, r.svc, a)
 		case "workflows":
@@ -315,17 +326,16 @@ func (r *mcpReader) call(ctx context.Context, name string, raw, _ json.RawMessag
 func mcpReadSession(ctx context.Context, svc *service.Service, a mcpArgs, redact bool) (string, error) {
 	full, _ := a["full"].(bool)
 	opts := showOptions{Context: a.number("context", 3), Full: full, MaxChars: a.number("max_chars", mcpMaxChars), Redact: redact}
+	opts.EntryUUID = a.text("entry_uuid")
+	opts.Sidechain = a.text("sidechain")
 	if seq, ok := a["around"].(int); ok {
 		opts.Around = &seq
 	}
 	if seq, ok := a["from"].(int); ok {
 		opts.From = &seq
 	}
-	if _, hasContext := a["context"]; hasContext && opts.Around == nil {
-		return "", errors.New("context requires around")
-	}
-	if opts.Around != nil && opts.From != nil {
-		return "", errors.New("around and from are mutually exclusive")
+	if _, hasContext := a["context"]; hasContext && opts.Around == nil && opts.EntryUUID == "" {
+		return "", errors.New("context requires around or entry_uuid")
 	}
 	return readSession(ctx, svc, a.text("session_id"), opts)
 }
@@ -343,7 +353,7 @@ func (r mcpReply) encode(tool string, offset int) ([]byte, error) {
 		}
 		r.Rows = r.Rows[:len(r.Rows)-1]
 		r.Truncated = true
-		if tool == "list_sessions" || tool == "search" {
+		if tool == "list_sessions" || tool == "search" || tool == "decisions" {
 			next := offset + len(r.Rows)
 			r.NextCursor = &next
 		}

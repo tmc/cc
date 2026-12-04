@@ -16,25 +16,29 @@ import (
 	"github.com/tmc/cc/internal/piread"
 )
 
-// walkShowEntries visits source records before normalization can discard a control
-// record or split one record into an assistant call and its tool results.
-func walkShowEntries(ctx context.Context, path string, first int, want func(int) bool, visit func(int, []cc.Entry) bool) error {
+func openShowFile(path string) (*os.File, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if info.IsDir() {
 		// An Antigravity index records the session directory. Its transcript
 		// has a fixed location. Older, artifact-only sessions have no log.
 		path, info = antigravityread.TranscriptFile(path)
 		if info == nil {
-			return fmt.Errorf("session directory has no single transcript")
+			return nil, fmt.Errorf("session directory has no single transcript")
 		}
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("session source is not a regular file")
+		return nil, fmt.Errorf("session source is not a regular file")
 	}
+	return os.Open(path)
+}
 
+// walkShowFile visits source records before normalization can discard a control
+// record or split one record into an assistant call and its tool results.
+func walkShowFile(ctx context.Context, f *os.File, first int, want func(int) bool, visit func(int, []cc.Entry) bool) error {
+	path := f.Name()
 	var decode func(int, []byte) (cc.Entry, error)
 	var needsPrefix bool
 	switch {
@@ -46,11 +50,6 @@ func walkShowEntries(ctx context.Context, path string, first int, want func(int)
 			return piread.DecodeRecord(raw)
 		}
 	case geminiread.IsSessionPath(path):
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
 		return showGemini(ctx, f, first, want, visit)
 	case filepath.Ext(path) == ".jsonl" || filepath.Ext(path) == ".ndjson":
 		decode = decodeShowJSONL
@@ -58,11 +57,6 @@ func walkShowEntries(ctx context.Context, path string, first int, want func(int)
 		return fmt.Errorf("session source has no supported single-file transcript")
 	}
 
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64<<10), cc.MaxLineSize)
 	seq := -1

@@ -16,6 +16,8 @@
 //	show       Read a range of numbered session entries.
 //	resume     Search and resume a session interactively.
 //	goals      List goal-mode objectives.
+//	decisions  List questions, plan decisions and goal completion gates.
+//	memory     List project memory documents, read counts and staleness.
 //	friction   Report tool outcomes and session friction rates.
 //	skills     Look up which sessions used a skill.
 //	links      Show inter-session communication graph.
@@ -88,6 +90,29 @@
 // Read entry 20 and the two entries on either side. Entry numbers start at zero.
 //
 //	cass show SESSION_ID -around 20 -context 2
+//
+// List structured decisions in an exact Git common directory, newest first.
+// The time window includes -since and excludes -until. A date means midnight
+// UTC. Each NDJSON object includes the arguments for a cass show command.
+// Opening the source requires the original transcript at its indexed path.
+// The decisions MCP tool returns the same session ID and, when available,
+// the sidechain and entry UUID for read_session.
+//
+//	cass decisions -repo /path/to/repo/.git -since 30d
+//	cass decisions -session SESSION_ID -format ndjson
+//	cass show SESSION_ID -entry ENTRY_UUID
+//
+// List indexed project memory files or search their metadata and Markdown text.
+// The memory table reports both the number of Read tool calls and the number
+// of distinct sessions that issued them. The project read rate is the fraction
+// of indexed project sessions that issued a Read for a memory file in their own
+// project. A modified file changed after its last recorded read. An unread
+// file has no recorded reads. Use the global -json flag to emit one JSON
+// object per matching memory file.
+//
+//	cass memory
+//	cass memory -project ENCODED_PROJECT -format ndjson
+//	cass search -kind memory "retry policy"
 //
 // Register cass with a local MCP client. Each tool call reads a private
 // snapshot of the index. When the source database or its journal changes,

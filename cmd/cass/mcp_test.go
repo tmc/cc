@@ -53,6 +53,9 @@ func mcpFixture(t *testing.T, extra ...cass.Session) string {
 			Messages: []cass.Message{{Role: "user", Content: "Look for the cerulean waypoint."}},
 			Goals: []cass.Goal{{Objective: "Ship the reader", Status: "active",
 				CompletionGates: []cass.GoalGate{{Name: "wire proof", Status: "missing"}}}},
+			Decisions: []cass.Decision{{Kind: "question", EntryUUID: "fixture-entry", Time: at,
+				Text: "Pick a color", Options: []cass.DecisionOption{{Label: "cerulean", Description: "blue"}},
+				Answer: "cerulean", Notes: "Match the waypoint", Author: "user"}},
 			Skills:    []cass.SkillUse{{Name: "fixture-review", Kind: "loaded", Count: 1, LastSeen: at}},
 			Workflows: []cass.WorkflowRun{{RunID: "fixture-run", Name: "review-workflow", Status: "completed", StartedAt: at}},
 			Usage: []cass.UsageEvent{{
@@ -210,7 +213,7 @@ func TestMCPTools(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	if got := strings.Join(names, ","); got != "goals,list_sessions,read_session,search,skills,usage,workflows" {
+	if got := strings.Join(names, ","); got != "decisions,goals,list_sessions,read_session,search,skills,usage,workflows" {
 		t.Fatalf("tools/list = %q", got)
 	}
 
@@ -222,6 +225,9 @@ func TestMCPTools(t *testing.T) {
 		{"list_sessions", map[string]any{"agent": "claude-code", "team": "fixture-team", "skill": "fixture-review"}, []string{"session-a", "Current session"}},
 		{"search", map[string]any{"query": "cerulean"}, []string{"session-a", "waypoint"}},
 		{"goals", map[string]any{}, []string{"session-a", "Ship the reader", "wire proof", "missing"}},
+		{"decisions", map[string]any{"session_id": "session-a", "repo": "/fixture/.git",
+			"after": fixtureFreshness, "before": "2025-02-03T12:00:01Z"},
+			[]string{"session-a", "fixture-entry", "Pick a color", "cerulean", "blue", "Match the waypoint"}},
 		{"skills", map[string]any{"skill": "fixture-review"}, []string{"session-a", "fixture-review"}},
 		{"workflows", map[string]any{"session_id": "session-a"}, []string{"fixture-run", "review-workflow", "completed"}},
 	} {
@@ -263,6 +269,8 @@ func TestMCPTools(t *testing.T) {
 		{"index tool", "index", map[string]any{}},
 		{"unknown argument", "list_sessions", map[string]any{"sql": "SELECT 1"}},
 		{"large limit", "list_sessions", map[string]any{"limit": 100000000}},
+		{"invalid decision date", "decisions", map[string]any{"after": "last week"}},
+		{"reversed decision dates", "decisions", map[string]any{"after": fixtureFreshness, "before": "2020-01-01T00:00:00Z"}},
 		{"missing query", "search", map[string]any{}},
 		{"unindexed file as id", "read_session", map[string]any{"session_id": filepath.Join(filepath.Dir(c.path), "session.jsonl")}},
 		{"file path", "read_session", map[string]any{"session_id": "session-a", "path": c.path}},

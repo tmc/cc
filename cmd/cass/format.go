@@ -6,10 +6,33 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
 )
+
+// rowFormat selects the per-command format, falling back to the global -json.
+func rowFormat(format string, jsonOut bool) (bool, error) {
+	switch format {
+	case "":
+		return jsonOut, nil
+	case "table":
+		return false, nil
+	case "ndjson", "json":
+		return true, nil
+	default:
+		return false, fmt.Errorf("unknown format %q", format)
+	}
+}
+
+// tableField keeps a stored value inside one terminal cell.
+func tableField(s string) string {
+	return strings.Join(strings.FieldsFunc(ansi.Strip(s), func(r rune) bool {
+		return unicode.IsControl(r) || unicode.IsSpace(r)
+	}), " ")
+}
 
 // Color styles for terminal output.
 var (

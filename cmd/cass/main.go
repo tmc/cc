@@ -53,6 +53,8 @@ func run() error {
 		fmt.Fprintln(os.Stderr, "  show       read a range of numbered session entries")
 		fmt.Fprintln(os.Stderr, "  resume     search and resume a session interactively")
 		fmt.Fprintln(os.Stderr, "  goals      list goal-mode objectives")
+		fmt.Fprintln(os.Stderr, "  decisions  list questions, plan decisions, and goal gates")
+		fmt.Fprintln(os.Stderr, "  memory     list indexed project memories and their read counts")
 		fmt.Fprintln(os.Stderr, "  friction   report tool outcomes and session friction rates")
 		fmt.Fprintln(os.Stderr, "  skills     look up which sessions used a skill")
 		fmt.Fprintln(os.Stderr, "  links      show inter-session communication graph")
@@ -90,7 +92,7 @@ func run() error {
 	svc, err := service.New(service.Config{
 		DBPath:   *dbPath,
 		Logger:   logger,
-		ReadOnly: cmd == "show",
+		ReadOnly: cmd == "show" || cmd == "decisions" || cmd == "memory",
 	})
 	if err != nil {
 		return fmt.Errorf("init: %w", err)
@@ -108,6 +110,10 @@ func run() error {
 		return runResume(ctx, svc, args[1:])
 	case "goals":
 		return runGoals(ctx, svc, args[1:], *jsonOutput)
+	case "decisions":
+		return runDecisions(ctx, svc, args[1:], *jsonOutput, os.Stdout)
+	case "memory":
+		return runMemory(ctx, svc, args[1:], *jsonOutput, os.Stdout)
 	case "friction":
 		return runFriction(ctx, svc, args[1:], *jsonOutput, os.Stdout)
 	case "skills":
@@ -421,10 +427,12 @@ func runIndex(ctx context.Context, svc *service.Service, args []string, jsonOut 
 type searchOptions struct {
 	snippet int
 	render  bool
+	memory  bool
 }
 
 func buildSearchRequest(args []string) (cass.SearchRequest, searchOptions, error) {
 	fs := flag.NewFlagSet("search", flag.ExitOnError)
+	kind := fs.String("kind", "session", "search session transcripts or memory documents (session, memory)")
 	agent := fs.String("agent", "", "filter by agent slug")
 	workspace := fs.String("workspace", "", "filter by workspace path or project name")
 	gitCommonDir := fs.String("git-common-dir", "", "filter by resolved git common dir (stable across worktrees)")
@@ -449,6 +457,22 @@ func buildSearchRequest(args []string) (cass.SearchRequest, searchOptions, error
 	}
 
 	opts := searchOptions{snippet: *snippet, render: *render}
+	switch *kind {
+	case "session":
+	case "memory":
+		opts.memory = true
+		var invalid string
+		fs.Visit(func(f *flag.Flag) {
+			if invalid == "" && f.Name != "kind" && f.Name != "n" {
+				invalid = f.Name
+			}
+		})
+		if invalid != "" {
+			return cass.SearchRequest{}, opts, fmt.Errorf("-%s applies only to session searches", invalid)
+		}
+	default:
+		return cass.SearchRequest{}, opts, fmt.Errorf("unknown search kind %q", *kind)
+	}
 	if opts.snippet < 0 || opts.snippet > 64 {
 		return cass.SearchRequest{}, opts, fmt.Errorf("bad -snippet: %d not in 0..64", opts.snippet)
 	}
@@ -521,6 +545,12 @@ func runSearch(ctx context.Context, svc *service.Service, args []string, jsonOut
 	if err != nil {
 		return err
 	}
+	if opts.memory {
+		if resume {
+			return fmt.Errorf("-resume applies only to session searches")
+		}
+		return listMemory(ctx, svc, store.MemoryQuery{Query: req.Query, Limit: req.Limit}, jsonOut, os.Stdout)
+	}
 
 	result, err := svc.Search(ctx, req)
 	if err != nil {
@@ -585,6 +615,9 @@ func runResume(ctx context.Context, svc *service.Service, args []string) error {
 	req, opts, err := buildSearchRequest(args)
 	if err != nil {
 		return err
+	}
+	if opts.memory {
+		return fmt.Errorf("resume requires a session search")
 	}
 	if req.Limit > 20 {
 		req.Limit = 20
