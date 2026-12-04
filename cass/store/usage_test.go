@@ -113,6 +113,46 @@ func TestUsageEventsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestUsageCacheLifetimes(t *testing.T) {
+	s := newTestStore(t)
+	sess := usageSessions()[0]
+	sess.Usage = sess.Usage[:1]
+	sess.Usage[0].CacheCreate5m = 5
+	sess.Usage[0].CacheCreate1h = 15
+	index := func() {
+		t.Helper()
+		if err := s.BatchIndex(t.Context(), []cass.Session{sess}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want5m, want1h int) {
+		t.Helper()
+		var total, fiveMin, oneHour int
+		err := s.db.QueryRow(`SELECT cache_creation_tokens, cache_creation_5m_tokens, cache_creation_1h_tokens
+			FROM usage_events WHERE session_id = ?`, sess.ID).Scan(&total, &fiveMin, &oneHour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total != 20 || fiveMin != want5m || oneHour != want1h {
+			t.Errorf("cache writes = %d/%d/%d, want 20/%d/%d", total, fiveMin, oneHour, want5m, want1h)
+		}
+	}
+	index()
+	check(5, 15)
+	// A pre-migration index retains its original total. Only reindexing the
+	// transcript can recover the write lifetimes.
+	if _, err := s.db.Exec(`ALTER TABLE usage_events DROP COLUMN cache_creation_5m_tokens;
+		ALTER TABLE usage_events DROP COLUMN cache_creation_1h_tokens`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.migrate(); err != nil {
+		t.Fatal(err)
+	}
+	check(0, 0)
+	index()
+	check(5, 15)
+}
+
 // TestUsageReindexIsIdempotent checks the delete-and-reinsert write path: a
 // session indexed twice holds one copy of its rows, and a session whose usage
 // shrinks does not keep the rows it lost.

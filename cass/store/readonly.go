@@ -48,10 +48,10 @@ func openReadOnly(path string, cfg config) (_ *DB, err error) {
 	db.SetMaxOpenConns(cfg.maxOpenConns)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxIdleTime(30 * time.Second)
-	// Existing indexes have no version number. session_skills is the most
-	// recent schema addition; keep this probe in step with future migrations.
-	// Preparing a zero-row query checks the schema without scanning the index.
-	rows, err := db.Query("SELECT evidence_json FROM session_skills INDEXED BY idx_session_skills_kind LIMIT 0")
+	// Existing indexes have no version number. Check the columns and index
+	// that queries need without scanning either table.
+	rows, err := db.Query(`SELECT evidence_json, cache_creation_5m_tokens, cache_creation_1h_tokens
+		FROM session_skills INDEXED BY idx_session_skills_kind, usage_events LIMIT 0`)
 	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("check index schema (run cass index to update an older index): %w", err)

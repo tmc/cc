@@ -97,25 +97,31 @@ func TestReadOnlyCopy(t *testing.T) {
 }
 
 func TestReadOnlyOldSchema(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "index.db")
-	writer, err := New(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Reproduce the index immediately before the session skills migration.
-	if _, err := writer.db.Exec("DROP TABLE session_skills"); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reader, err := New(path, WithReadOnly())
-	if err == nil {
-		reader.Close()
-		t.Fatal("read-only open migrated an old index")
-	}
-	if !strings.Contains(err.Error(), "schema") {
-		t.Fatalf("old index error = %v; want schema diagnostic", err)
+	for _, stmt := range []string{
+		"DROP TABLE session_skills",
+		"ALTER TABLE usage_events DROP COLUMN cache_creation_1h_tokens",
+	} {
+		t.Run(stmt, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "index.db")
+			writer, err := New(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.db.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reader, err := New(path, WithReadOnly())
+			if err == nil {
+				reader.Close()
+				t.Fatal("read-only open migrated an old index")
+			}
+			if !strings.Contains(err.Error(), "schema") {
+				t.Fatalf("old index error = %v; want schema diagnostic", err)
+			}
+		})
 	}
 }
 

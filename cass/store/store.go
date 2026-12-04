@@ -437,6 +437,9 @@ func (s *DB) migrate() error {
 		// ancestor's requests verbatim, and only an id tells the copy from the
 		// original. See claimRequest.
 		"ALTER TABLE usage_events ADD COLUMN request_id TEXT NOT NULL DEFAULT ''",
+		// Older rows have the total written, but no record of its lifetime.
+		"ALTER TABLE usage_events ADD COLUMN cache_creation_5m_tokens INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE usage_events ADD COLUMN cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0",
 		"CREATE INDEX IF NOT EXISTS idx_usage_request ON usage_events(agent, request_id)",
 		// The repository-by-time queries read usage_hourly now, and this index
 		// cost 138 MB of the table's 600 MB budget — the room request_id needs.
@@ -561,9 +564,9 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 		INSERT INTO usage_events (
 			session_id, agent, ts, model, vendor, git_common_dir, attribution,
 			is_sidechain, input_tokens, cache_read_tokens, cache_creation_tokens,
-			output_tokens, output_estimated, request_id
+			cache_creation_5m_tokens, cache_creation_1h_tokens, output_tokens, output_estimated, request_id
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		return fmt.Errorf("prepare usage_events: %w", err)
@@ -802,6 +805,8 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 				u.Input,
 				u.CacheRead,
 				u.CacheCreate,
+				u.CacheCreate5m,
+				u.CacheCreate1h,
 				u.Output,
 				boolInt(u.OutputEstimated),
 				u.RequestID,

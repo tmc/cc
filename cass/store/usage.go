@@ -25,6 +25,8 @@ const usageSchema = `
 		input_tokens INTEGER NOT NULL DEFAULT 0,
 		cache_read_tokens INTEGER NOT NULL DEFAULT 0,
 		cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+		cache_creation_5m_tokens INTEGER NOT NULL DEFAULT 0,
+		cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0,
 		output_tokens INTEGER NOT NULL DEFAULT 0,
 		output_estimated INTEGER NOT NULL DEFAULT 0,
 		FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE

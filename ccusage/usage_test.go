@@ -146,6 +146,51 @@ func TestFromEntriesPerHarness(t *testing.T) {
 	}
 }
 
+func TestFromEntriesCacheLifetimes(t *testing.T) {
+	// Every snapshot belongs to the same request. Some transcripts report
+	// only a total, others include a partial or complete breakdown.
+	type counts struct{ total, fiveMin, oneHour int }
+	tests := []struct {
+		name      string
+		snapshots []counts
+		want      counts
+	}{
+		{"no breakdown", []counts{{40, 0, 0}}, counts{40, 0, 0}},
+		{"both lifetimes", []counts{{40, 10, 30}}, counts{40, 10, 30}},
+		{"no aggregate", []counts{{0, 10, 30}}, counts{40, 10, 30}},
+		{"partial breakdown", []counts{{40, 0, 30}}, counts{40, 0, 30}},
+		{"repeated", []counts{{40, 10, 30}, {40, 10, 30}}, counts{40, 10, 30}},
+		{"complementary", []counts{{40, 10, 0}, {40, 0, 30}, {40, 0, 0}}, counts{40, 10, 30}},
+		{"conflicting", []counts{{40, 40, 0}, {40, 0, 40}}, counts{40, 0, 0}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var entries []cc.Entry
+			for _, v := range tt.snapshots {
+				e := entry("msg1", "claude-sonnet-4-6", 1, 2, v.total, 3)
+				if v.fiveMin != 0 || v.oneHour != 0 {
+					e.Message.Usage.CacheCreation = &cc.CacheCreationDetail{
+						Ephemeral5mInputTokens: v.fiveMin,
+						Ephemeral1hInputTokens: v.oneHour,
+					}
+				}
+				entries = append(entries, e)
+			}
+			records := FromEntries("claude-code", entries)
+			if len(records) != 1 {
+				t.Fatalf("got %d requests, want 1", len(records))
+			}
+			r := records[0]
+			if got := (counts{r.CacheCreate, r.CacheCreate5m, r.CacheCreate1h}); got != tt.want {
+				t.Errorf("cache writes = %+v, want %+v", got, tt.want)
+			}
+			if got, want := r.Total(), tt.want.total+6; got != want {
+				t.Errorf("total tokens = %d, want %d", got, want)
+			}
+		})
+	}
+}
+
 // TestFromEntriesFoldsMessageID checks that the several entries Claude Code
 // writes for one streamed API message become one request. Summing them instead
 // would roughly double the prompt counts, since every entry repeats them.

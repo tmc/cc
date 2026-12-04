@@ -30,6 +30,10 @@ type Record struct {
 
 	Input, CacheRead, CacheCreate, Output int
 	OutputEstimated                       bool // Output came from BPE, not the provider
+
+	// CacheCreate5m and CacheCreate1h are the parts of CacheCreate with a
+	// known lifetime. The remainder was written with an unknown lifetime.
+	CacheCreate5m, CacheCreate1h int
 }
 
 // Context returns the prompt tokens the model read.
@@ -89,6 +93,13 @@ func FromEntries(agent string, entries []cc.Entry) []Record {
 			CacheCreate: u.CacheCreationInputTokens,
 			Output:      u.OutputTokens,
 		}
+		if detail := u.CacheCreation; detail != nil && detail.Ephemeral5mInputTokens >= 0 && detail.Ephemeral1hInputTokens >= 0 {
+			r.CacheCreate5m = detail.Ephemeral5mInputTokens
+			r.CacheCreate1h = detail.Ephemeral1hInputTokens
+			if r.CacheCreate == 0 {
+				r.CacheCreate = r.CacheCreate5m + r.CacheCreate1h
+			}
+		}
 		if m != nil {
 			r.Model, r.Vendor = m.Model, Vendor(m.Model)
 			r.RequestID = m.ID
@@ -101,6 +112,8 @@ func FromEntries(agent string, entries []cc.Entry) []Record {
 				recs[i].Input = max(recs[i].Input, r.Input)
 				recs[i].CacheRead = max(recs[i].CacheRead, r.CacheRead)
 				recs[i].CacheCreate = max(recs[i].CacheCreate, r.CacheCreate)
+				recs[i].CacheCreate5m = max(recs[i].CacheCreate5m, r.CacheCreate5m)
+				recs[i].CacheCreate1h = max(recs[i].CacheCreate1h, r.CacheCreate1h)
 				recs[i].Output = max(recs[i].Output, r.Output)
 				if recs[i].Model == "" {
 					recs[i].Model, recs[i].Vendor = r.Model, r.Vendor
@@ -114,8 +127,14 @@ func FromEntries(agent string, entries []cc.Entry) []Record {
 		recs, msgs = append(recs, r), append(msgs, nil)
 	}
 	for i := range recs {
-		if out, estimated := estimate(recs[i].Output, foldedText(msgs[i])); estimated {
-			recs[i].Output, recs[i].OutputEstimated = out, true
+		r := &recs[i]
+		// Conflicting snapshots can put the same writes in both buckets.
+		// Keep the reported total and leave those lifetimes unknown.
+		if r.CacheCreate5m > r.CacheCreate-r.CacheCreate1h {
+			r.CacheCreate5m, r.CacheCreate1h = 0, 0
+		}
+		if out, estimated := estimate(r.Output, foldedText(msgs[i])); estimated {
+			r.Output, r.OutputEstimated = out, true
 		}
 	}
 	return recs
