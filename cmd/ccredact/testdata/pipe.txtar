@@ -1,0 +1,58 @@
+env CCREDACT_TEST_STDIN=input
+exec $CCREDACT -rules custom.rules
+cmp stdout want
+cmp stderr counts
+cp stdout redacted
+env CCREDACT_TEST_STDIN=redacted
+exec $CCREDACT -check -rules custom.rules
+cmp stdout empty
+cmp stderr empty
+
+env CCREDACT_TEST_STDIN=input
+! exec $CCREDACT -check -rules custom.rules
+cmp stdout empty
+stderr 'asset[[:space:]]+2'
+stderr 'email[[:space:]]+1'
+! stderr 'asset-[0-9]+|example\.invalid'
+
+env CCREDACT_TEST_STDIN=broken
+exec $CCREDACT -test -rules custom.rules
+cmp stdout empty
+cmp stderr empty
+! exec $CCREDACT -test -rules bad.rules
+cmp stdout empty
+stderr 'bad.rules'
+
+! exec $CCREDACT
+cmp stdout first
+stderr 'line 2: invalid JSON'
+! stderr 'hidden'
+exec $CCREDACT -help
+cmp stdout empty
+stderr 'usage: ccredact'
+
+-- input --
+{"value":"asset-21"}
+["reader@example.invalid","asset-32",9007199254740993]
+-- want --
+{"value":"[redacted:asset]"}
+["[REDACTED_EMAIL]","[redacted:asset]",9007199254740993]
+-- counts --
+asset	2
+email	1
+-- first --
+1
+-- broken --
+1
+"hidden" "hidden"
+-- custom.rules --
+rule asset
+pattern asset-[0-9]+
+match asset-7
+nomatch asset-x
+-- bad.rules --
+rule asset
+pattern asset-[0-9]+
+match asset-x
+nomatch asset-y
+-- empty --

@@ -1,0 +1,25 @@
+env CCREDACT_TEST_STDIN=calls.ndjson
+exec $CCREDACT -rules example.rules
+stdout '\[redacted:withheld\]'
+stdout 'ordinary output'
+! stdout 'private output'
+cmp stderr counts
+cp stdout redacted
+env CCREDACT_TEST_STDIN=redacted
+exec $CCREDACT -check -rules example.rules
+cmp stdout empty
+cmp stderr empty
+
+-- example.rules --
+withhold-file personal
+glob personal.txt
+match dir/personal.txt
+nomatch public.txt
+-- calls.ndjson --
+{"sessionId":"s","message":{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"Read","input":{"file_path":"dir/personal.txt"}}]}}
+{"sessionId":"s","message":{"role":"assistant","content":[{"type":"tool_use","id":"b","name":"Read","input":{"file_path":"dir/public.txt"}}]}}
+{"sessionId":"s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"b","content":"ordinary output"}]}}
+{"sessionId":"s","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"private output"}]}}
+-- counts --
+personal	1
+-- empty --

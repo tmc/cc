@@ -1,0 +1,127 @@
+rule private-key
+pattern (?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----
+marker [REDACTED_PRIVATE_KEY]
+match {{gen:private-key}}
+nomatch -----BEGIN PUBLIC KEY-----
+
+rule openai-project-key
+pattern sk-proj-[A-Za-z0-9_-]{20,}
+marker [REDACTED_API_KEY]
+match {{gen:openai-project-key}}
+nomatch sk-proj-short
+
+rule anthropic-key
+pattern sk-ant-[A-Za-z0-9_-]{20,}
+marker [REDACTED_API_KEY]
+match {{gen:anthropic-key}}
+nomatch sk-ant-short
+
+rule openai-key
+pattern sk-[A-Za-z0-9]{20,}
+marker [REDACTED_API_KEY]
+match {{gen:openai-key}}
+nomatch sk-learn
+
+rule aws-key
+pattern AKIA[0-9A-Z]{16}
+marker [REDACTED_AWS_KEY]
+match {{gen:aws-key}}
+nomatch AKIA-short
+
+rule github-token
+pattern gh[pousr]_[A-Za-z0-9]{36,255}
+marker [REDACTED_GITHUB_TOKEN]
+match token {{gen:github-token}}
+nomatch ghp_short
+
+rule google-key
+pattern AIza[0-9A-Za-z_-]{35}
+marker [REDACTED_GOOGLE_KEY]
+match {{gen:google-key}}
+nomatch AIza-short
+
+rule slack-token
+pattern xox[baprs]-[A-Za-z0-9-]{10,}
+marker [REDACTED_SLACK_TOKEN]
+match {{gen:slack-token}}
+nomatch xoxb-short
+
+rule authorization
+pattern (?i)(?P<name>'[ \t]*authorization)[ \t]*[:=][^'\r\n]+|(?P<name>"[ \t]*authorization)[ \t]*[:=](?:\\(?:\r?\n|[^\r\n])|[^"\\\r\n]|\\)+|(?P<name>\bauthorization)[ \t]*[:=][ \t]*(?:(?:"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*')|[^\r\n]+)|(?P<name>\bauthorization)[ \t]+(?:(?:bearer|basic)[ \t]+)?(?:(?:"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*')|[^\s'"]+)|(?P<name>\bbearer)[ \t:=]+(?:(?:"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*')|[^\s'"]+)
+marker [REDACTED_TOKEN]
+context authorization
+match Authorization: Bearer {{gen:opaque}}
+match {"Authorization":["{{gen:opaque}}"]}
+nomatch authorizer was used
+
+rule stripe-key
+pattern \b[psr]k_(?:test|live)_(?P<secret>[A-Za-z0-9_]+(?:\.\.\.)?)
+marker XXXXX...
+match {{gen:stripe-key}}
+match pk_test_{{gen:alnum32}}
+nomatch stripe-key
+
+rule jwt
+pattern \beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+
+match {{gen:jwt}}
+nomatch eyJ-not-a-jwt
+
+rule url-credentials
+pattern [A-Za-z][A-Za-z0-9+.-]*://(?P<secret>[^/@?#\s:]+:[^/@?#\s]*)@
+match https://user:{{gen:opaque}}@example.org
+nomatch https://example.org
+
+rule credential-assignment
+pattern (?i)\b(?:[A-Z_][A-Z0-9_]*_TOKEN|password)["']?[ \t]*[:=][ \t]*(?:"(?P<secret>(?:\\.|[^"\\\r\n])+)"|'(?P<secret>[^'\r\n]+)'|(?P<secret>[^\s'"]+))
+context credential
+match API_TOKEN={{gen:opaque}}
+match password: {{gen:opaque}}
+nomatch cache_key: build
+
+rule email
+pattern [A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}
+marker [REDACTED_EMAIL]
+match {{gen:email}}
+nomatch dev@example
+
+withhold-file dotenv
+glob .env
+glob .env.*
+match app/.env
+match .env.production
+nomatch app/env.go
+
+withhold-file ssh-key-file
+glob id_*
+match .ssh/id_ed25519
+nomatch .ssh/known_hosts
+
+withhold-file aws-credentials-file
+glob .aws/credentials
+match /home/sample/.aws/credentials
+nomatch .aws/config
+
+withhold-file terraform-state
+glob *.tfstate
+match infra/terraform.tfstate
+nomatch infra/main.tf
+
+withhold-command printenv
+pattern ^\s*printenv(?:\s|$)
+match printenv HOME
+nomatch echo printenv
+
+withhold-command gh-token
+pattern ^\s*gh\s+auth\s+token\b
+match gh auth token
+nomatch gh auth status
+
+withhold-command aws-config-get
+pattern ^\s*aws\s+configure\s+get\b
+match aws configure get aws_secret_access_key
+nomatch aws configure list
+
+withhold-command kubectl-secret
+pattern ^\s*kubectl\s+get\s+secrets?\b
+match kubectl get secrets
+nomatch kubectl get pods

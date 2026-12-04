@@ -1,0 +1,26 @@
+env CCREDACT_TEST_STDIN=duplicate
+! exec $CCREDACT
+cmp stdout first
+cmp stderr error
+! exec $CCREDACT -check
+cmp stdout empty
+cmp stderr error
+
+env CCREDACT_TEST_STDIN=siblings
+exec $CCREDACT
+cmp stdout siblings
+cmp stderr empty
+exec $CCREDACT -check
+cmp stdout empty
+cmp stderr empty
+
+-- duplicate --
+true
+[{"outside":{"field":"lost@example.invalid","f\u0069eld":"public"}}]
+-- first --
+true
+-- error --
+ccredact: line 2: duplicate object key
+-- siblings --
+[{"field":1e10000},{"field":9007199254740993}]
+-- empty --
