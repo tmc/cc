@@ -61,14 +61,14 @@ func readSession(ctx context.Context, path string) ([]cc.Entry, Options, error) 
 		return nil, opts, err
 	}
 	if opts.Harness == "claude" || opts.Harness == "unknown" {
-		entries, opts.RawRequests, err = requestRows(ctx, path, entries, "")
+		entries, opts.RawRequests, err = requestRows(ctx, path, entries)
 		if err != nil {
 			return nil, opts, err
 		}
 		opts.RawSubagentRequests = make(map[string]map[int]json.RawMessage)
 		for i := range opts.Subagents {
 			c := &opts.Subagents[i]
-			c.Entries, opts.RawSubagentRequests[c.AgentID], err = requestRows(ctx, c.SourcePath, c.Entries, c.AgentID)
+			c.Entries, opts.RawSubagentRequests[c.AgentID], err = requestRows(ctx, c.SourcePath, c.Entries)
 			if err != nil {
 				return nil, opts, err
 			}
@@ -79,7 +79,7 @@ func readSession(ctx context.Context, path string) ([]cc.Entry, Options, error) 
 
 // requestRows joins Claude's native fields to the normalized entries in file
 // order. cc.ReadFile skips unrecognized records and folds token_count rows.
-func requestRows(ctx context.Context, path string, entries []cc.Entry, agent string) ([]cc.Entry, map[int]json.RawMessage, error) {
+func requestRows(ctx context.Context, path string, entries []cc.Entry) ([]cc.Entry, map[int]json.RawMessage, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, nil, err
@@ -104,36 +104,20 @@ func requestRows(ctx context.Context, path string, entries []cc.Entry, agent str
 			RequestID string `json:"requestId"`
 			Hash      string
 			Tail      []string
-			Origin    json.RawMessage
 		}
 		if err := json.Unmarshal(s.Bytes(), &row); err != nil {
 			return nil, nil, fmt.Errorf("%s:%d: invalid transcript row: %w", path, line, err)
 		}
 
-		// Recent Claude sessions can record a message origin as an object.
-		// The reader expects a string and drops the whole row in that case.
-		var e cc.Entry
-		if next < len(entries) && entries[next].Type == row.Type && entries[next].UUID == row.UUID &&
-			entries[next].RequestID == row.RequestID && entries[next].Hash == row.Hash && slices.Equal(entries[next].Tail, row.Tail) {
-			e = entries[next]
-			next++
-		} else if requestRow(row.Type) && len(row.Origin) > 0 && row.Origin[0] == '{' {
-			var recovered struct {
-				cc.Entry
-				Origin json.RawMessage `json:"origin"`
+		if next >= len(entries) || entries[next].Type != row.Type || entries[next].UUID != row.UUID ||
+			entries[next].RequestID != row.RequestID || entries[next].Hash != row.Hash || !slices.Equal(entries[next].Tail, row.Tail) {
+			if requestRow(row.Type) {
+				return nil, nil, fmt.Errorf("%s:%d: native request row does not match normalized entry", path, line)
 			}
-			if err := json.Unmarshal(s.Bytes(), &recovered); err != nil {
-				return nil, nil, fmt.Errorf("%s:%d: decode message: %w", path, line, err)
-			}
-			e = recovered.Entry
-			if agent != "" {
-				e.IsSidechain, e.AgentID = true, agent
-			}
-		} else if requestRow(row.Type) {
-			return nil, nil, fmt.Errorf("%s:%d: native request row does not match normalized entry", path, line)
-		} else {
 			continue
 		}
+		e := entries[next]
+		next++
 		if e.SessionID == "" {
 			e.SessionID = sessionID
 		} else {

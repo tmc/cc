@@ -219,9 +219,27 @@ func decodeEntryLine(line []byte) (Entry, bool) {
 	var decoded struct {
 		Entry
 		Payload json.RawMessage `json:"payload"`
+		Origin  json.RawMessage `json:"origin"`
 	}
 	if err := json.Unmarshal(line, &decoded); err != nil {
 		return Entry{}, false
+	}
+	// Claude Code writes the origin either as a string or as an object
+	// with a kind, including on task notifications delivered to a session.
+	if raw := decoded.Origin; len(raw) > 0 {
+		if raw[0] == '{' {
+			var origin struct{ Kind json.RawMessage }
+			if err := json.Unmarshal(raw, &origin); err != nil {
+				return Entry{}, false
+			}
+			raw = origin.Kind
+			if len(raw) == 0 || raw[0] != '"' {
+				raw = nil // An unfamiliar origin does not invalidate the message.
+			}
+		}
+		if len(raw) > 0 && json.Unmarshal(raw, &decoded.Entry.Origin) != nil {
+			return Entry{}, false
+		}
 	}
 	if entry, isCodex, ok := codexread.DecodePayload(decoded.Type, decoded.Timestamp, decoded.Payload); isCodex {
 		return entry, ok

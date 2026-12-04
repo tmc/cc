@@ -47,3 +47,19 @@ func TestReaderRetainsScannerContent(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeEntryOrigin(t *testing.T) {
+	for _, tt := range []struct{ field, want string }{
+		{`"human"`, "human"},
+		{`{"kind":"task-notification","taskId":"demo"}`, "task-notification"},
+		{`{"kind":{"source":"unknown"}}`, ""},
+		{`{}`, ""},
+		{`null`, ""},
+	} {
+		line := `{"type":"user","origin":` + tt.field + `,"message":{"role":"user","content":"hello"}}`
+		e, ok := decodeEntryLine([]byte(line))
+		if !ok || e.Origin != tt.want || e.Message == nil || e.Message.TextContent() != "hello" {
+			t.Errorf("origin %s: got origin %q, message %+v, ok %t", tt.field, e.Origin, e.Message, ok)
+		}
+	}
+}
