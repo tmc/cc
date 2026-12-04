@@ -23,6 +23,7 @@
 //	subagents  List Task subagent runs.
 //	workflows  List native workflow runs.
 //	requests   Show indexed API request breakdown.
+//	mcp        Serve read-only session tools over stdio.
 //	web        Start the web UI server.
 //
 // The web server listens on 127.0.0.1:8080 by default.
@@ -69,6 +70,12 @@
 // Read entry 20 and the two entries on either side. Entry numbers start at zero.
 //
 //	cass show SESSION_ID -around 20 -context 2
+//
+// Register cass with a local MCP client. Each tool call reads a private
+// snapshot of the index. When the source database or its journal changes,
+// the next tool call refreshes the snapshot. The source files stay read-only.
+//
+//	claude mcp add cass -- cass mcp
 //
 // Report token utilization across every indexed harness:
 //

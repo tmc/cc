@@ -60,6 +60,7 @@ func run() error {
 		fmt.Fprintln(os.Stderr, "  workflows  list native workflow runs")
 		fmt.Fprintln(os.Stderr, "  requests   show indexed API request breakdown")
 		fmt.Fprintln(os.Stderr, "  usage      token utilization by weekday, repository, model or day")
+		fmt.Fprintln(os.Stderr, "  mcp        serve read-only session tools over stdio")
 		fmt.Fprintln(os.Stderr, "  web        start web UI server")
 		os.Exit(1)
 	}
@@ -79,6 +80,9 @@ func run() error {
 	}
 	if cmd == "backfill-artifacts" {
 		return runBackfillArtifacts(ctx, *dbPath, args[1:], *jsonOutput)
+	}
+	if cmd == "mcp" {
+		return runMCP(ctx, *dbPath, args[1:], os.Stdin, os.Stdout)
 	}
 
 	svc, err := service.New(service.Config{
