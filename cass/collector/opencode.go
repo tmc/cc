@@ -175,7 +175,7 @@ func (c *OpenCode) parseSession(ctx context.Context, path string) (cass.Session,
 	}
 
 	root := c.storageRootFromSessionPath(path)
-	tr, partialErr := readOpenCodeMessages(ctx, root, sf.ID, sf.ParentID)
+	tr, partialErr := readOpenCodeMessages(ctx, root, sf.ID, sf.ParentID, sf.Directory)
 	if err := ctx.Err(); err != nil {
 		return cass.Session{}, err
 	}
@@ -223,20 +223,21 @@ func (c *OpenCode) parseSession(ctx context.Context, path string) (cass.Session,
 	}
 
 	return cass.Session{
-		ID:         sf.ID,
-		NativeID:   sf.ID,
-		Agent:      c.Name(),
-		Title:      title,
-		Workspace:  sf.Directory,
-		SourcePath: path,
-		StartedAt:  started,
-		EndedAt:    ended,
-		Messages:   messages,
-		Stats:      stats,
-		Usage:      tr.usage,
-		Friction:   tr.friction,
-		Skills:     tr.skills,
-		Metadata:   meta,
+		ID:          sf.ID,
+		NativeID:    sf.ID,
+		Agent:       c.Name(),
+		Title:       title,
+		Workspace:   sf.Directory,
+		SourcePath:  path,
+		StartedAt:   started,
+		EndedAt:     ended,
+		Messages:    messages,
+		MemoryReads: tr.memoryReads,
+		Stats:       stats,
+		Usage:       tr.usage,
+		Friction:    tr.friction,
+		Skills:      tr.skills,
+		Metadata:    meta,
 	}, partialErr
 }
 
@@ -252,7 +253,7 @@ func (c *OpenCode) parseSession(ctx context.Context, path string) (cass.Session,
 // so the caller passes it: without it every subagent request would look like
 // ordinary work and -no-sidechain would mean something different here than for
 // every other harness.
-func readOpenCodeMessages(ctx context.Context, root, sessionID, parentID string) (openCodeTranscript, error) {
+func readOpenCodeMessages(ctx context.Context, root, sessionID, parentID, directory string) (openCodeTranscript, error) {
 	messageDir := filepath.Join(root, "message", sessionID)
 	files, err := os.ReadDir(messageDir)
 	var errs []error
@@ -301,6 +302,9 @@ func readOpenCodeMessages(ctx context.Context, root, sessionID, parentID string)
 			errs = append(errs, err)
 		}
 		if entry.Message != nil {
+			if entry.CWD == "" {
+				entry.CWD = directory
+			}
 			entries = append(entries, entry)
 		}
 		// The collector's existing display and FTS order is by part ID.
@@ -385,23 +389,25 @@ func readOpenCodeMessages(ctx context.Context, root, sessionID, parentID string)
 		friction = frictionEvents("opencode", entries)
 	}
 	return openCodeTranscript{
-		friction: friction,
-		messages: messages,
-		stats:    stats,
-		usage:    usage,
-		meta:     meta,
-		skills:   skills.list("opencode"),
+		friction:    friction,
+		messages:    messages,
+		stats:       stats,
+		usage:       usage,
+		meta:        meta,
+		skills:      skills.list("opencode"),
+		memoryReads: memoryReads(entries),
 	}, errors.Join(errs...)
 }
 
 // openCodeTranscript is what readOpenCodeMessages derives from one session.
 type openCodeTranscript struct {
-	friction []ccfriction.Event
-	messages []cass.Message
-	stats    cass.SessionStats
-	usage    []cass.UsageEvent
-	meta     map[string]any
-	skills   []cass.SkillUse
+	memoryReads []cass.MemoryRead
+	friction    []ccfriction.Event
+	messages    []cass.Message
+	stats       cass.SessionStats
+	usage       []cass.UsageEvent
+	meta        map[string]any
+	skills      []cass.SkillUse
 }
 
 // openCodeModelID renders opencode's split model id as one "provider/model"

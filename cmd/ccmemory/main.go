@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -9,10 +10,12 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/tmc/cc/cass/collector"
 	"github.com/tmc/cc/ccpaths"
 )
 
 var (
+	allFlag     = flag.Bool("all", false, "List memory file paths across all projects")
 	projectFlag = flag.String("project", "", "Target project directory (default: current directory)")
 	showFlag    = flag.String("show", "", "Print the memory file with the given name")
 	indexFlag   = flag.Bool("index", false, "Print MEMORY.md")
@@ -28,6 +31,25 @@ func main() {
 }
 
 func run() error {
+	if *allFlag {
+		if *projectFlag != "" || *pathFlag || *indexFlag || *showFlag != "" {
+			return fmt.Errorf("-all must be used alone")
+		}
+		home, err := ccpaths.ClaudeHome()
+		if err != nil {
+			return err
+		}
+		files, err := collector.ScanMemoryFiles(context.Background(), filepath.Join(home, "projects"))
+		if err != nil {
+			return err
+		}
+		for _, f := range files {
+			if _, err := fmt.Fprintln(os.Stdout, f.Path); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	dir, err := memoryDir(*projectFlag)
 	if err != nil {
 		return err

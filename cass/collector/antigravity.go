@@ -258,21 +258,22 @@ func (c *Antigravity) parseBrainSession(dir string) (cass.Session, error) {
 	stats.DurationSecs = durationSecs
 
 	return cass.Session{
-		ID:         id,
-		NativeID:   filepath.Base(dir),
-		Agent:      c.Name(),
-		Title:      antigravityTitle(entries, dir),
-		Workspace:  workspace,
-		SourcePath: dir,
-		StartedAt:  sum.FirstTime,
-		EndedAt:    sum.LastTime,
-		Messages:   messages,
-		Subagents:  subagents,
-		Skills:     skills,
-		Stats:      stats,
-		Friction:   frictionEvents(c.Name(), rawEntries),
-		Usage:      cass.UsageEvents(ccusage.FromEntries(c.Name(), rawEntries)),
-		Metadata:   meta,
+		ID:          id,
+		NativeID:    filepath.Base(dir),
+		Agent:       c.Name(),
+		Title:       antigravityTitle(entries, dir),
+		Workspace:   workspace,
+		SourcePath:  dir,
+		StartedAt:   sum.FirstTime,
+		EndedAt:     sum.LastTime,
+		Messages:    messages,
+		Subagents:   subagents,
+		Skills:      skills,
+		Stats:       stats,
+		MemoryReads: memoryReads(rawEntries),
+		Friction:    frictionEvents(c.Name(), rawEntries),
+		Usage:       cass.UsageEvents(ccusage.FromEntries(c.Name(), rawEntries)),
+		Metadata:    meta,
 	}, nil
 }
 

@@ -179,20 +179,21 @@ func (c *Pi) parseSession(ctx context.Context, config cass.ScanConfig, path stri
 	id := nativeSessionID(path, sum.SessionID)
 
 	return cass.Session{
-		ID:         id,
-		NativeID:   sum.SessionID,
-		Agent:      c.Name(),
-		Title:      titleFromSummary(sum),
-		Workspace:  sum.CWD,
-		SourcePath: path,
-		StartedAt:  sum.FirstTime,
-		EndedAt:    sum.LastTime,
-		Messages:   messages,
-		Skills:     skills,
-		Stats:      stats,
-		Friction:   frictionEvents(c.Name(), rawEntries),
-		Usage:      cass.UsageEvents(ccusage.FromEntries(c.Name(), rawEntries)),
-		Metadata:   meta,
+		ID:          id,
+		NativeID:    sum.SessionID,
+		Agent:       c.Name(),
+		Title:       titleFromSummary(sum),
+		Workspace:   sum.CWD,
+		SourcePath:  path,
+		StartedAt:   sum.FirstTime,
+		EndedAt:     sum.LastTime,
+		Messages:    messages,
+		Skills:      skills,
+		Stats:       stats,
+		MemoryReads: memoryReads(rawEntries),
+		Friction:    frictionEvents(c.Name(), rawEntries),
+		Usage:       cass.UsageEvents(ccusage.FromEntries(c.Name(), rawEntries)),
+		Metadata:    meta,
 	}, nil
 }
 

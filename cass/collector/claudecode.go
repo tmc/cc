@@ -79,6 +79,13 @@ func (c *ClaudeCode) scanDir(ctx context.Context, root string, config cass.ScanC
 		if info.IsDir() && info.Name() == "subagents" {
 			return filepath.SkipDir
 		}
+		if info.IsDir() && info.Name() == "memory" {
+			r, p := c.MemoryScope(path)
+			abs, err := filepath.Abs(path)
+			if err == nil && p != "" && abs == filepath.Join(r, p, "memory") {
+				return filepath.SkipDir
+			}
+		}
 		if !strings.HasSuffix(path, ".jsonl") {
 			return nil
 		}
@@ -198,29 +205,40 @@ func (c *ClaudeCode) parseSession(ctx context.Context, config cass.ScanConfig, p
 	// Classify team role from JSONL data.
 	teamName, agentName, isTeamLead := ClassifyTeamRole(entries)
 
+	root, project := c.MemoryScope(path)
+	if root == "" {
+		root, _ = c.MemoryScope("")
+	}
+	var memoryProject string
+	if project != "" {
+		memoryProject = filepath.Join(root, project)
+	}
 	session := cass.Session{
-		ID:           id,
-		NativeID:     tr.nativeID,
-		Agent:        "claude-code",
-		Title:        titleFromSummaryAndWorkflows(sum, workflows),
-		Workspace:    workspace,
-		GitCommonDir: sum.GitCommonDir,
-		Branch:       sum.Branch,
-		SourcePath:   path,
-		StartedAt:    sum.FirstTime,
-		EndedAt:      sum.LastTime,
-		Messages:     messages,
-		Skills:       skills,
-		Goals:        goals,
-		Stats:        stats,
-		Friction:     tr.friction,
-		Usage:        cass.UsageEvents(ccusage.FromEntries(c.Name(), tr.entries)),
-		Metadata:     meta,
-		Workflows:    workflows,
-		Artifacts:    artifacts,
-		TeamName:     teamName,
-		AgentName:    agentName,
-		IsTeamLead:   isTeamLead,
+		ID:            id,
+		NativeID:      tr.nativeID,
+		Agent:         "claude-code",
+		Title:         titleFromSummaryAndWorkflows(sum, workflows),
+		Workspace:     workspace,
+		GitCommonDir:  sum.GitCommonDir,
+		Branch:        sum.Branch,
+		SourcePath:    path,
+		StartedAt:     sum.FirstTime,
+		EndedAt:       sum.LastTime,
+		Messages:      messages,
+		Skills:        skills,
+		Goals:         goals,
+		Stats:         stats,
+		Friction:      tr.friction,
+		Decisions:     tr.decisions(path),
+		MemoryProject: memoryProject,
+		MemoryReads:   tr.memoryReads(root),
+		Usage:         cass.UsageEvents(ccusage.FromEntries(c.Name(), tr.entries)),
+		Metadata:      meta,
+		Workflows:     workflows,
+		Artifacts:     artifacts,
+		TeamName:      teamName,
+		AgentName:     agentName,
+		IsTeamLead:    isTeamLead,
 	}
 	session.Subagents = extractSubagentRuns(ctx, path, parentEntries, session)
 	return session, nil
@@ -235,6 +253,78 @@ func (c *ClaudeCode) root() (string, error) {
 		return "", err
 	}
 	return filepath.Join(ch, "projects"), nil
+}
+
+// MemoryScope returns the projects root and encoded project containing path.
+// At the projects root, project is empty. An empty path selects the configured
+// root. An unrelated path returns two empty strings.
+func (c *ClaudeCode) MemoryScope(path string) (root, project string) {
+	root, err := c.root()
+	if err != nil {
+		return "", ""
+	}
+	root, err = filepath.Abs(root)
+	if err != nil {
+		return "", ""
+	}
+	if path == "" {
+		return root, ""
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return "", ""
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		// A targeted import can point at a copy of another Claude home.
+		for dir := path; ; dir = filepath.Dir(dir) {
+			if filepath.Base(dir) == "projects" && filepath.Base(filepath.Dir(dir)) == ".claude" {
+				root = dir
+				rel, _ = filepath.Rel(root, path)
+				break
+			}
+			if dir == filepath.Dir(dir) {
+				return "", ""
+			}
+		}
+	}
+	if rel == "." {
+		return root, ""
+	}
+	project, _, _ = strings.Cut(filepath.ToSlash(rel), "/")
+	return root, project
+}
+
+// decisions keeps tool-use IDs local to one source file and records the
+// relative filename needed to reopen a folded subagent's entry.
+func (tr *transcript) decisions(path string) []cass.Decision {
+	out := ExtractDecisions(tr.parent)
+	dir := strings.TrimSuffix(path, ".jsonl")
+	for _, part := range tr.parts[1:] {
+		source, err := filepath.Rel(dir, part.path)
+		if err != nil || !filepath.IsLocal(source) {
+			continue
+		}
+		rows := ExtractDecisions(tr.entries[part.start:part.end])
+		for j := range rows {
+			rows[j].Sidechain = filepath.ToSlash(source)
+		}
+		out = append(out, rows...)
+	}
+	return out
+}
+
+// memoryReads counts calls separately in each transcript. Sibling agents may
+// reuse a tool-use ID even when both read the same file.
+func (tr *transcript) memoryReads(root string) []cass.MemoryRead {
+	if root == "" {
+		return nil
+	}
+	var reads []cass.MemoryRead
+	for _, part := range tr.parts {
+		reads = append(reads, ExtractMemoryReads(tr.entries[part.start:part.end], root)...)
+	}
+	return reads
 }
 
 func sessionID(path string) string {

@@ -1,0 +1,20 @@
+env HOME=$WORK/home CLAUDE_HOME=$WORK/claude
+exec $CCMEMORY -all
+cmpenv stdout want
+! exec $CCMEMORY -all -index
+stderr '^ccmemory: -all must be used alone$'
+
+-- claude/projects/-alpha/memory/MEMORY.md --
+# Example index
+-- claude/projects/-beta/memory/design.md --
+---
+name: Design
+description: A synthetic design note
+type: project
+---
+Example body.
+-- claude/projects/-beta/memory/ignored.txt --
+This file is outside the markdown memory index.
+-- want --
+$WORK/claude/projects/-alpha/memory/MEMORY.md
+$WORK/claude/projects/-beta/memory/design.md

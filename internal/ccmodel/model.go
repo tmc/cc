@@ -357,8 +357,15 @@ type ToolUseResult struct {
 
 	// AskUserQuestion fields: the questions asked and the user's answers,
 	// keyed by question text.
-	Questions []AskedQuestion   `json:"questions,omitempty"`
-	Answers   map[string]string `json:"answers,omitempty"`
+	Questions    []AskedQuestion   `json:"questions,omitempty"`
+	Answers      map[string]string `json:"answers,omitempty"`
+	Annotations  json.RawMessage   `json:"annotations,omitempty"`  // notes keyed by question text
+	Response     json.RawMessage   `json:"response,omitempty"`     // free-form reply to the dialog
+	AFKTimeoutMs *int              `json:"afkTimeoutMs,omitempty"` // dialog closed automatically
+
+	// ExitPlanMode fields. Plan and Response can have other shapes for other tools.
+	Plan                   json.RawMessage `json:"plan,omitempty"`
+	AwaitingLeaderApproval bool            `json:"awaitingLeaderApproval,omitempty"`
 
 	// Task fields.
 	Task   *TaskResult   `json:"task,omitempty"`
@@ -440,8 +447,9 @@ type FileResult struct {
 // AskedQuestion is one question from an AskUserQuestion invocation,
 // preserving the order questions were asked in.
 type AskedQuestion struct {
-	Question string `json:"question,omitempty"`
-	Header   string `json:"header,omitempty"`
+	Question string          `json:"question,omitempty"`
+	Header   string          `json:"header,omitempty"`
+	Options  json.RawMessage `json:"options,omitempty"`
 }
 
 // TaskResult holds task tool results.

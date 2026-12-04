@@ -115,27 +115,31 @@ type transcript struct {
 	parent    []cc.Entry
 	nativeID  string // recorded by the parent transcript
 	entries   []cc.Entry
-	ends      []int // boundaries between parent and child transcripts
+	parts     []transcriptPart
 	workspace string
 	childErr  error
 	friction  []ccfriction.Event
 }
 
+// A transcriptPart identifies one source file in the merged entry slice.
+type transcriptPart struct {
+	path       string // empty for the parent
+	start, end int
+}
+
 // indexedEntries keeps tool-call IDs local to the file that recorded them.
 // Independent children may reuse their parent's session ID and tool-use IDs.
 func (tr *transcript) indexedEntries() ([]cc.Entry, error) {
-	if len(tr.ends) <= 1 {
+	if len(tr.parts) <= 1 {
 		return indexredact.Entries(tr.entries)
 	}
 	out := make([]cc.Entry, 0, len(tr.entries))
-	start := 0
-	for _, end := range tr.ends {
-		entries, err := indexredact.Entries(tr.entries[start:end])
+	for _, part := range tr.parts {
+		entries, err := indexredact.Entries(tr.entries[part.start:part.end])
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, entries...)
-		start = end
 	}
 	return out, nil
 }
@@ -165,7 +169,7 @@ func readTranscript(ctx context.Context, config cass.ScanConfig, agent, path str
 		return transcript{}, fmt.Errorf("empty session: %s", path)
 	}
 	tr.entries = tr.parent[:len(tr.parent):len(tr.parent)]
-	tr.ends = append(tr.ends, len(tr.parent))
+	tr.parts = append(tr.parts, transcriptPart{end: len(tr.parent)})
 	tr.friction = frictionEvents(agent, tr.parent)
 	if !strings.HasSuffix(path, ".jsonl") {
 		return tr, nil
@@ -217,8 +221,9 @@ func (tr *transcript) addSubagents(ctx context.Context, config cass.ScanConfig, 
 		events := frictionEvents(agent, entries)
 		markSidechain(events, strings.TrimSuffix(strings.TrimPrefix(name, agentFilePrefix), ".jsonl"))
 		tr.friction = append(tr.friction, events...)
+		start := len(tr.entries)
 		tr.entries = append(tr.entries, entries...)
-		tr.ends = append(tr.ends, len(tr.entries))
+		tr.parts = append(tr.parts, transcriptPart{path: path, start: start, end: len(tr.entries)})
 	}
 	if agent != "claude-code" || workflow {
 		return errors.Join(errs...)

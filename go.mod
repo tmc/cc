@@ -15,6 +15,7 @@ require (
 	github.com/mattn/go-isatty v0.0.20
 	github.com/tmc/tokencount v0.0.0-20251120051056-e3c81af3140e
 	golang.org/x/sync v0.18.0
+	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.45.0
 )
 

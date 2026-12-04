@@ -180,6 +180,7 @@ func (c *OpenClaw) parseSession(path, agentID string) (cass.Session, error) {
 	}
 	var model string
 	var lastTime time.Time
+	reads := newMemoryReadSet(configuredMemoryRoot())
 
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
@@ -224,7 +225,11 @@ func (c *OpenClaw) parseSession(path, agentID string) (cass.Session, error) {
 				case "text":
 					text.WriteString(block.Text)
 				case "toolCall", "tool_use":
-					if _, err := indexToolBlock(tools, cc.ContentBlock{Type: "tool_use", ID: block.ID, Name: block.Name, Input: block.Arguments}); err != nil {
+					call := cc.ContentBlock{Type: "tool_use", ID: block.ID, Name: block.Name, Input: block.Arguments}
+					if ev.Message.Role == "assistant" {
+						reads.add(sess.Workspace, t, call)
+					}
+					if _, err := indexToolBlock(tools, call); err != nil {
 						return cass.Session{}, err
 					}
 				}
@@ -285,6 +290,7 @@ func (c *OpenClaw) parseSession(path, agentID string) (cass.Session, error) {
 		}
 	}
 
+	sess.MemoryReads = reads.list()
 	return sess, nil
 }
 

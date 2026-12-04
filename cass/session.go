@@ -12,23 +12,26 @@ import (
 type Session struct {
 	// ID is the local index key. NativeID is the session identifier assigned
 	// by the source harness. It is empty when the source supplies none.
-	ID           string         `json:"id"`
-	NativeID     string         `json:"native_id,omitempty"`
-	Agent        string         `json:"agent"`
-	Title        string         `json:"title"`
-	Workspace    string         `json:"workspace"`
-	GitCommonDir string         `json:"git_common_dir,omitempty"`
-	Branch       string         `json:"branch,omitempty"`
-	SourcePath   string         `json:"source_path"`
-	StartedAt    time.Time      `json:"started_at"`
-	EndedAt      time.Time      `json:"ended_at"`
-	Messages     []Message      `json:"messages"`
-	Goals        []Goal         `json:"goals,omitempty"`
-	Skills       []SkillUse     `json:"skills,omitempty"`
-	Workflows    []WorkflowRun  `json:"workflows,omitempty"`
-	Artifacts    []Artifact     `json:"artifacts,omitempty"`
-	Stats        SessionStats   `json:"stats"`
-	Metadata     map[string]any `json:"metadata,omitempty"`
+	ID            string         `json:"id"`
+	NativeID      string         `json:"native_id,omitempty"`
+	Agent         string         `json:"agent"`
+	Title         string         `json:"title"`
+	Workspace     string         `json:"workspace"`
+	GitCommonDir  string         `json:"git_common_dir,omitempty"`
+	Branch        string         `json:"branch,omitempty"`
+	SourcePath    string         `json:"source_path"`
+	StartedAt     time.Time      `json:"started_at"`
+	EndedAt       time.Time      `json:"ended_at"`
+	Messages      []Message      `json:"messages"`
+	Decisions     []Decision     `json:"decisions,omitempty"`
+	MemoryProject string         `json:"memory_project,omitempty"` // Claude projects directory for this session's project.
+	MemoryReads   []MemoryRead   `json:"memory_reads,omitempty"`
+	Goals         []Goal         `json:"goals,omitempty"`
+	Skills        []SkillUse     `json:"skills,omitempty"`
+	Workflows     []WorkflowRun  `json:"workflows,omitempty"`
+	Artifacts     []Artifact     `json:"artifacts,omitempty"`
+	Stats         SessionStats   `json:"stats"`
+	Metadata      map[string]any `json:"metadata,omitempty"`
 
 	// Agent teams context (native Claude Code teams).
 	TeamName   string `json:"team_name,omitempty"`

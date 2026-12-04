@@ -7,6 +7,7 @@
 // Usage:
 //
 //	ccmemory                      # list memories for current project
+//	ccmemory -all                 # list memory file paths across all projects, including MEMORY.md
 //	ccmemory -show NAME           # print one memory file
 //	ccmemory -project DIR         # target a different project
 //	ccmemory -index               # print MEMORY.md

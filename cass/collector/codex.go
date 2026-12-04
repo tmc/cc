@@ -189,22 +189,25 @@ func (c *Codex) parseSession(ctx context.Context, config cass.ScanConfig, path s
 
 	id := nativeSessionID(path, sum.SessionID)
 
+	own := ownEntries(raw)
 	session := cass.Session{
-		ID:         id,
-		NativeID:   sum.SessionID,
-		Agent:      agent,
-		Title:      titleFromSummary(sum),
-		Workspace:  sum.CWD,
-		SourcePath: path,
-		StartedAt:  sum.FirstTime,
-		EndedAt:    sum.LastTime,
-		Messages:   messages,
-		Goals:      goals,
-		Skills:     skills,
-		Stats:      stats,
-		Friction:   codexFriction(agent, raw),
-		Usage:      cass.UsageEvents(ccusage.FromEntries(agent, ownEntries(raw))),
-		Metadata:   meta,
+		ID:          id,
+		NativeID:    sum.SessionID,
+		Agent:       agent,
+		Title:       titleFromSummary(sum),
+		Workspace:   sum.CWD,
+		SourcePath:  path,
+		StartedAt:   sum.FirstTime,
+		EndedAt:     sum.LastTime,
+		Messages:    messages,
+		Goals:       goals,
+		Skills:      skills,
+		Stats:       stats,
+		Decisions:   ExtractDecisions(own),
+		MemoryReads: memoryReads(own),
+		Friction:    codexFriction(agent, raw),
+		Usage:       cass.UsageEvents(ccusage.FromEntries(agent, own)),
+		Metadata:    meta,
 	}
 	session.Subagents = extractCodexSubagentRuns(entries, session)
 	return session, nil
