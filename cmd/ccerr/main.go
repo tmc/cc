@@ -101,6 +101,9 @@ func findErrors(entries []cc.Entry) []ErrRecord {
 	tools := make(map[string]string)
 	var sessionID, ts string
 	for _, e := range entries {
+		if nativeControl(e) {
+			continue
+		}
 		if e.SessionID != "" {
 			sessionID = e.SessionID
 		}
@@ -135,6 +138,26 @@ func findErrors(entries []cc.Entry) []ErrRecord {
 		errs = append(errs, found...)
 	}
 	return errs
+}
+
+// Native control records carry no diagnostic. Keep the preceding transcript
+// time for a later diagnostic whose timestamp was omitted.
+func nativeControl(e cc.Entry) bool {
+	switch e.Source {
+	case "codex":
+		return e.Type == "system" && e.Subtype == "turn_aborted"
+	case "pi":
+		if e.Type == "system" {
+			return e.Subtype == "compact_boundary"
+		}
+		if e.Type == "assistant" && !e.IsAPIErrorMessage && e.Message != nil {
+			switch e.Message.StopReason {
+			case "error", "aborted":
+				return len(e.Message.ContentBlocks()) == 0
+			}
+		}
+	}
+	return false
 }
 
 func userErrors(e cc.Entry, tools map[string]string) []ErrRecord {
