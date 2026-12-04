@@ -3,6 +3,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/tmc/cc/cass"
 )
@@ -60,9 +61,14 @@ type BackendConfig struct {
 	MaxFTSBytes int
 }
 
+type frictionBackend interface {
+	Backend
+	sqlDB() *sql.DB
+}
+
 // openBackend constructs the appropriate Backend for the given config.
 // DuckDB is only available when compiled with the duckdb build tag.
-func openBackend(cfg BackendConfig) (Backend, error) {
+func openBackend(cfg BackendConfig) (frictionBackend, error) {
 	switch cfg.Kind {
 	case BackendDuckDB:
 		return openDuckDB(cfg)

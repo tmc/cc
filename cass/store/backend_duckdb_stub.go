@@ -6,6 +6,6 @@ package store
 
 import "fmt"
 
-func openDuckDB(cfg BackendConfig) (Backend, error) {
+func openDuckDB(cfg BackendConfig) (frictionBackend, error) {
 	return nil, fmt.Errorf("duckdb backend requires CGO; rebuild with -tags duckdb")
 }

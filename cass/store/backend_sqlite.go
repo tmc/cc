@@ -74,7 +74,7 @@ func (b *sqliteBackend) migrate() error {
 			tokenize="%s"
 		);`, b.tokenizer)
 
-	schema := sessionsSchema + jobsAgentsSchema + ftsCreate + triggersSchema
+	schema := sessionsSchema + jobsAgentsSchema + frictionSchema + ftsCreate + triggersSchema
 	if _, err := b.db.Exec(schema); err != nil {
 		return err
 	}
@@ -142,6 +142,10 @@ func (b *sqliteBackend) BatchIndex(ctx context.Context, sessions []cass.Session)
 			len(sess.Subagents),
 		); err != nil {
 			return fmt.Errorf("insert %s: %w", sess.ID, err)
+		}
+
+		if err := writeSessionFriction(ctx, tx, sess.ID, sess.Friction); err != nil {
+			return err
 		}
 
 		if _, err := tx.ExecContext(ctx, "DELETE FROM subagent_runs WHERE parent_session_id = ?", sess.ID); err != nil {
@@ -552,3 +556,5 @@ const insertSubagentRunSQL = `
 		source_path, meta_path, is_compaction, indexed_at
 	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
+
+func (b *sqliteBackend) sqlDB() *sql.DB { return b.db }

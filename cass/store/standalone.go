@@ -4,13 +4,13 @@ import (
 	"context"
 
 	"github.com/tmc/cc/cass"
+	"github.com/tmc/cc/ccfriction"
 )
 
-// StandaloneBackend wraps a Backend and exposes just BatchIndex, Search,
-// SessionCount, BackendStats, and Close. It is used for benchmarking and for
-// the DuckDB prototype without touching the existing DB type.
+// StandaloneBackend provides indexing, search and friction queries for a
+// selected SQLite or DuckDB backend.
 type StandaloneBackend struct {
-	b Backend
+	b frictionBackend
 }
 
 // NewWithConfig opens a StandaloneBackend using the given BackendConfig.
@@ -50,4 +50,14 @@ func (s *StandaloneBackend) BackendStats(ctx context.Context) (Stats, error) {
 // Close releases the backend resources.
 func (s *StandaloneBackend) Close() error {
 	return s.b.Close()
+}
+
+// Friction visits measured sessions in ID order, or one exact session ID.
+func (s *StandaloneBackend) Friction(ctx context.Context, sessionID string, visit func(cass.FrictionSession) error) error {
+	return readFriction(ctx, s.b.sqlDB(), sessionID, visit)
+}
+
+// RefreshFriction replaces friction events in place, as in [DB.RefreshFriction].
+func (s *StandaloneBackend) RefreshFriction(ctx context.Context, load func(ctx context.Context, id, agent, path string) ([]ccfriction.Event, error)) (int, error) {
+	return refreshFriction(ctx, s.b.sqlDB(), load)
 }

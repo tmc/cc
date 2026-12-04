@@ -388,7 +388,7 @@ func (s *DB) migrate() error {
 
 	` + jobsAgentsSchema + `
 
-	` + usageSchema + `
+	` + usageSchema + frictionSchema + `
 
 		CREATE VIRTUAL TABLE IF NOT EXISTS session_fts USING fts5(
 			title,
@@ -757,6 +757,9 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 			}
 		}
 
+		if err := writeSessionFriction(ctx, tx, sess.ID, sess.Friction); err != nil {
+			return err
+		}
 		if err := writeSessionSkills(ctx, tx, skillStmt, sess.ID, sess.Agent, sess.Skills); err != nil {
 			return err
 		}
@@ -1394,6 +1397,9 @@ func deleteSessions(ctx context.Context, tx *sql.Tx, filter cass.DeleteFilter) e
 		for i, id := range filter.IDs {
 			args[i] = id
 		}
+		if err := deleteFriction(ctx, tx, "IN ("+placeholders+")", args...); err != nil {
+			return err
+		}
 		// Delete child rows first; we don't rely on FK cascade because
 		// SQLite's foreign_keys pragma is off by default per connection.
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("DELETE FROM subagent_runs WHERE parent_session_id IN (%s)", placeholders), args...); err != nil {
@@ -1422,6 +1428,9 @@ func deleteSessions(ctx context.Context, tx *sql.Tx, filter cass.DeleteFilter) e
 	}
 
 	if filter.Agent != "" {
+		if err := deleteFriction(ctx, tx, "IN (SELECT id FROM sessions WHERE "+agentFilter("agent")+")", agentFilterArgs(filter.Agent)...); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx,
 			"DELETE FROM subagent_runs WHERE parent_session_id IN (SELECT id FROM sessions WHERE "+agentFilter("agent")+")",
 			agentFilterArgs(filter.Agent)...,

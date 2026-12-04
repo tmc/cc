@@ -41,7 +41,7 @@ type duckBackend struct {
 	maxFTSBytes int
 }
 
-func openDuckDB(cfg BackendConfig) (Backend, error) {
+func openDuckDB(cfg BackendConfig) (frictionBackend, error) {
 	path := cfg.Path
 	if path == "" {
 		path = ":memory:"
@@ -103,7 +103,8 @@ func (b *duckBackend) migrate() error {
 			loaded_skill_count INTEGER NOT NULL DEFAULT 0,
 			skills_json VARCHAR NOT NULL DEFAULT '[]'
 		);
-	`
+		ALTER TABLE sessions ADD COLUMN IF NOT EXISTS git_common_dir VARCHAR DEFAULT '';
+	` + frictionSchema
 	if _, err := b.db.Exec(schema); err != nil {
 		return fmt.Errorf("create table: %w", err)
 	}
@@ -125,17 +126,19 @@ func (b *duckBackend) BatchIndex(ctx context.Context, sessions []cass.Session) e
 	// DuckDB supports INSERT OR REPLACE via INSERT ... ON CONFLICT DO UPDATE.
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO sessions (
-			id, agent, title, workspace, source_path,
+			id, agent, title, workspace, source_path, git_common_dir,
 			started_at, ended_at, content, indexed_at,
 			tool_calls, input_tokens, output_tokens,
 			files_edited, lines_written, turns, duration_secs,
 			sparkline, stats_json, team_name, agent_name, is_team_lead,
 			goal_count, active_goal_count, completed_goal_count, goals_json,
 			skill_count, selected_skill_count, loaded_skill_count, skills_json
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			agent=excluded.agent, title=excluded.title,
-			workspace=excluded.workspace, content=excluded.content,
+			workspace=excluded.workspace, git_common_dir=excluded.git_common_dir,
+			source_path=excluded.source_path, started_at=excluded.started_at,
+			ended_at=excluded.ended_at, content=excluded.content,
 			indexed_at=excluded.indexed_at,
 			input_tokens=excluded.input_tokens, output_tokens=excluded.output_tokens,
 			stats_json=excluded.stats_json,
@@ -163,7 +166,7 @@ func (b *duckBackend) BatchIndex(ctx context.Context, sessions []cass.Session) e
 		goalCount, activeGoalCount, completedGoalCount := goalCounts(sess.Goals)
 		skillCount, selectedSkillCount, loadedSkillCount := skillCounts(sess.Skills)
 		if _, err := stmt.ExecContext(ctx,
-			sess.ID, sess.Agent, sess.Title, sess.Workspace, sess.SourcePath,
+			sess.ID, sess.Agent, sess.Title, sess.Workspace, sess.SourcePath, sess.GitCommonDir,
 			sess.StartedAt.Unix(), sess.EndedAt.Unix(), content, now,
 			sess.Stats.ToolCalls, sess.Stats.InputTokens, sess.Stats.OutputTokensSnapshot,
 			sess.Stats.FilesEdited, sess.Stats.LinesWritten, sess.Stats.Turns, sess.Stats.DurationSecs,
@@ -173,6 +176,9 @@ func (b *duckBackend) BatchIndex(ctx context.Context, sessions []cass.Session) e
 			skillCount, selectedSkillCount, loadedSkillCount, string(skillsJSON),
 		); err != nil {
 			return fmt.Errorf("insert %s: %w", sess.ID, err)
+		}
+		if err := writeSessionFriction(ctx, tx, sess.ID, sess.Friction); err != nil {
+			return err
 		}
 	}
 	// DuckDB snapshots the indexed text when create_fts_index runs.
@@ -327,6 +333,8 @@ func (b *duckBackend) Search(ctx context.Context, req cass.SearchRequest) (*cass
 
 	return &cass.SearchResult{Hits: hits, TotalCount: total}, nil
 }
+
+func (b *duckBackend) sqlDB() *sql.DB { return b.db }
 
 func (b *duckBackend) SessionCount(ctx context.Context) (int, error) {
 	var n int
