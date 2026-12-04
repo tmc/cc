@@ -1,7 +1,10 @@
 package service
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"testing"
@@ -48,4 +51,34 @@ func TestReadOnlyService(t *testing.T) {
 	if err := reader.store.SetMeta(ctx, "last_indexed_at", "1710000000"); err == nil {
 		t.Fatal("read-only service accepted a write")
 	}
+}
+
+func ExampleService_LastIndexed() {
+	dir, err := os.MkdirTemp("", "cass-service-example-")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "index.db")
+	writer, err := New(Config{DBPath: path})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer writer.Close()
+
+	reader, err := New(Config{DBPath: path, ReadOnly: true})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer reader.Close()
+	last, err := reader.LastIndexed(context.Background())
+	if err != nil {
+		log.Fatal(err)
+	}
+	changed, err := reader.ReadOnlyIndexChanged()
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(filepath.Base(reader.DBPath()), last.IsZero(), changed)
+	// Output: index.db true false
 }

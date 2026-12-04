@@ -14,7 +14,14 @@ import (
 
 func TestReadOnly(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "index.db")
+	// URI delimiters in a directory name must reach SQLite as path bytes.
+	tmp := filepath.Join(t.TempDir(), "scratch # & %")
+	if err := os.Mkdir(tmp, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp) // os.TempDir on Windows
+	path := filepath.Join(t.TempDir(), "index # %.db")
 	writer, err := New(path)
 	if err != nil {
 		t.Fatal(err)
@@ -64,6 +71,28 @@ func TestReadOnly(t *testing.T) {
 	files, err := os.ReadDir(filepath.Dir(path))
 	if err != nil || len(files) != 1 {
 		t.Errorf("files after read-only open: %v, %v; want only index.db", files, err)
+	}
+}
+
+func TestReadOnlyCopy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index.db")
+	writer, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0444); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(path, 0600)
+	reader, err := New(path, WithReadOnly())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -162,6 +191,10 @@ func ExampleWithReadOnly() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println(count)
-	// Output: 0
+	changed, err := reader.ReadOnlyIndexChanged()
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(count, changed)
+	// Output: 0 false
 }
