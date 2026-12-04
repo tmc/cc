@@ -1,0 +1,16 @@
+Decoded values include escaped spellings, header arrays and integers outside float64's exact range.
+
+-- codex.jsonl --
+{"type":"session_meta","payload":{"id":"control","cwd":"/home/redact-test/src"}}
+{"type":"response_item","payload":{"type":"message","content":[{"type":"input_text","text":"contact {{gen:email}}"}]}}
+-- want/codex.jsonl --
+{"type":"session_meta","payload":{"id":"control","cwd":"~/src"}}
+{"type":"response_item","payload":{"type":"message","content":[{"type":"input_text","text":"contact [REDACTED_EMAIL]"}]}}
+-- headers.jsonl --
+{"\u0041uthorization":["Basic {{gen:opaque}}","{{gen:opaque}}"],"data":[9007199254740993,1e400,null,"abc\\[",false]}
+-- want/headers.jsonl --
+{"Authorization":["[REDACTED_TOKEN]","[REDACTED_TOKEN]"],"data":[9007199254740993,1e400,null,"abc\\[",false]}
+-- credentials.jsonl --
+{"tool":{"input":{"password":"{{gen:opaque}}","BUILD_TOKEN":"{{gen:opaque}}","cache_key":"public"}}}
+-- want/credentials.jsonl --
+{"tool":{"input":{"password":"[redacted:credential-assignment]","BUILD_TOKEN":"[redacted:credential-assignment]","cache_key":"public"}}}

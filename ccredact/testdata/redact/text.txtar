@@ -1,0 +1,42 @@
+Each input is followed by the expected output. Examples expand at run time.
+
+-- api-keys.txt --
+project={{gen:openai-project-key}}
+anthropic={{gen:anthropic-key}}
+openai={{gen:openai-key}}
+aws={{gen:aws-key}}
+github={{gen:github-token}}
+google={{gen:google-key}}
+slack={{gen:slack-token}}
+-- want/api-keys.txt --
+project=[REDACTED_API_KEY]
+anthropic=[REDACTED_API_KEY]
+openai=[REDACTED_API_KEY]
+aws=[REDACTED_AWS_KEY]
+github=[REDACTED_GITHUB_TOKEN]
+google=[REDACTED_GOOGLE_KEY]
+slack=[REDACTED_SLACK_TOKEN]
+-- header.txt --
+curl -H 'Authorization: Bearer {{gen:opaque}}' ./local
+-- want/header.txt --
+curl -H 'Authorization [REDACTED_TOKEN]' ./local
+-- identifiers.txt --
+contact {{gen:email}} in /home/redact-test/work
+----- key follows -----
+{{gen:private-key}}
+----- end -----
+-- want/identifiers.txt --
+contact [REDACTED_EMAIL] in ~/work
+----- key follows -----
+[REDACTED_PRIVATE_KEY]
+----- end -----
+-- credentials.txt --
+stripe={{gen:stripe-key}}
+claims={{gen:jwt}}
+origin=https://reader:{{gen:opaque}}@example.test/archive
+BUILD_TOKEN={{gen:opaque}}
+-- want/credentials.txt --
+stripe=sk_live_XXXXX...
+claims=[redacted:jwt]
+origin=https://[redacted:url-credentials]@example.test/archive
+BUILD_TOKEN=[redacted:credential-assignment]

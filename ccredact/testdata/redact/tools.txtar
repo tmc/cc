@@ -1,0 +1,50 @@
+Separate call and result records require a redactor shared by both lines.
+
+-- dotenv.jsonl --
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"Read","input":{"file_path":"/app/.env.local"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"{{gen:opaque}}"}]}}
+-- want/dotenv.jsonl --
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"Read","input":{"file_path":"/app/.env.local"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"[redacted:withheld]"}]}}
+-- ssh-key-file.jsonl --
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"Read","input":{"file_path":"/keys/id_ed25519"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"{{gen:opaque}}"}]}}
+-- want/ssh-key-file.jsonl --
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"Read","input":{"file_path":"/keys/id_ed25519"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"[redacted:withheld]"}]}}
+-- aws-credentials-file.jsonl --
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"Read","input":{"file_path":"/home/redact-test/.aws/credentials"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"{{gen:opaque}}"}]}}
+-- want/aws-credentials-file.jsonl --
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"Read","input":{"file_path":"~/.aws/credentials"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"[redacted:withheld]"}]}}
+-- terraform-state.jsonl --
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"Read","input":{"file_path":"/ops/infra.tfstate"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"{{gen:opaque}}"}]}}
+-- want/terraform-state.jsonl --
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"Read","input":{"file_path":"/ops/infra.tfstate"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"[redacted:withheld]"}]}}
+-- printenv.jsonl --
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"Bash","input":{"command":"printenv HOME"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"{{gen:opaque}}"}]}}
+-- want/printenv.jsonl --
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"Bash","input":{"command":"printenv HOME"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"[redacted:withheld]"}]}}
+-- gh-token.jsonl --
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"Bash","input":{"command":"gh auth token"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"{{gen:opaque}}"}]}}
+-- want/gh-token.jsonl --
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"Bash","input":{"command":"gh auth token"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"[redacted:withheld]"}]}}
+-- aws-config-get.jsonl --
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"Bash","input":{"command":"aws configure get aws_secret_access_key"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"{{gen:opaque}}"}]}}
+-- want/aws-config-get.jsonl --
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"Bash","input":{"command":"aws configure get aws_secret_access_key"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"[redacted:withheld]"}]}}
+-- kubectl-secret.jsonl --
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"Bash","input":{"command":"kubectl get secret config"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"{{gen:opaque}}"}]}}
+-- want/kubectl-secret.jsonl --
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"Bash","input":{"command":"kubectl get secret config"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"[redacted:withheld]"}]}}

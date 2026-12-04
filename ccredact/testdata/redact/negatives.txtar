@@ -1,0 +1,26 @@
+These archives must survive without any redaction hits.
+
+-- source.txt --
+revision d34db33fa5b4c3d276e5f4321f9052db89bcdee1
+session 9efaa576-8448-4498-94c2-4a62a81e7acf
+import sk-learn
+data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ
+(()=>{const e={cache_key:"reply",input_tokens:1024};return e})();
+cache_key: cache-for-inbox
+token count: 2048
+visit https://example.test/public
+-- want/source.txt --
+revision d34db33fa5b4c3d276e5f4321f9052db89bcdee1
+session 9efaa576-8448-4498-94c2-4a62a81e7acf
+import sk-learn
+data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ
+(()=>{const e={cache_key:"reply",input_tokens:1024};return e})();
+cache_key: cache-for-inbox
+token count: 2048
+visit https://example.test/public
+-- read.jsonl --
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","id":"book","input":{"file_path":"docs/credentials.md"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"book","content":"read the manual"}]}}
+-- want/read.jsonl --
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","id":"book","input":{"file_path":"docs/credentials.md"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"book","content":"read the manual"}]}}
