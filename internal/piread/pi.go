@@ -49,8 +49,9 @@ type piEntry struct {
 	// Timestamp is the envelope RFC3339 time. It is authoritative: pi also
 	// records an inner message.timestamp (epoch millis) that can diverge from
 	// the envelope by several seconds, so piMessage deliberately omits it.
-	Timestamp string     `json:"timestamp"`
-	Message   *piMessage `json:"message"`
+	Timestamp    string     `json:"timestamp"`
+	Message      *piMessage `json:"message"`
+	TokensBefore int        `json:"tokensBefore"`
 }
 
 type piMessage struct {
@@ -229,12 +230,7 @@ func ReadFile(ctx context.Context, path string) ([]ccmodel.Entry, error) {
 		if json.Unmarshal(line, &pe) != nil {
 			continue
 		}
-		if pe.Type != "message" || pe.Message == nil {
-			// model_change, thinking_level_change, compaction, label, and
-			// other control entries carry no transcript content; skip them.
-			continue
-		}
-		entry, ok := piMessageEntry(sessionID, header, version, pe)
+		entry, ok := pe.normalize(header, version)
 		if !ok {
 			continue
 		}
@@ -286,10 +282,10 @@ func ReadFileFrom(ctx context.Context, path string, offset int64) ([]ccmodel.Ent
 			return nil, 0, err
 		}
 		var entry piEntry
-		if json.Unmarshal(s.Bytes(), &entry) != nil || entry.Type != "message" || entry.Message == nil {
+		if json.Unmarshal(s.Bytes(), &entry) != nil {
 			continue
 		}
-		if normalized, ok := piMessageEntry(header.ID, header, version, entry); ok {
+		if normalized, ok := entry.normalize(header, version); ok {
 			entries = append(entries, normalized)
 		}
 	}
@@ -322,27 +318,45 @@ func readHeader(path string) (piSessionHeader, string, error) {
 }
 
 // DecodeRecord normalizes a single pi JSONL record for display. The session
-// header and control records keep their types and occupy their own ordinals.
+// header and unrecognized control records keep their native types.
 func DecodeRecord(raw []byte) (ccmodel.Entry, error) {
 	var pe piEntry
 	if err := json.Unmarshal(raw, &pe); err != nil {
 		return ccmodel.Entry{}, err
 	}
-	if pe.Type == "message" && pe.Message != nil {
-		if entry, ok := piMessageEntry("", piSessionHeader{}, "", pe); ok {
-			return entry, nil
-		}
+	if entry, ok := pe.normalize(piSessionHeader{}, ""); ok {
+		return entry, nil
 	}
 	return ccmodel.Entry{Type: pe.Type, Source: "pi"}, nil
 }
 
-func piMessageEntry(sessionID string, header piSessionHeader, version string, pe piEntry) (ccmodel.Entry, bool) {
+func (pe piEntry) normalize(header piSessionHeader, version string) (ccmodel.Entry, bool) {
+	entry := ccmodel.Entry{
+		SessionID:  header.ID,
+		UUID:       pe.ID,
+		ParentUUID: pe.ParentID,
+		Timestamp:  parsePiTime(pe.Timestamp),
+		CWD:        header.CWD,
+		Version:    version,
+		Source:     "pi",
+	}
+	if pe.Type == "compaction" {
+		entry.Type = "system"
+		entry.Subtype = "compact_boundary"
+		entry.CompactMetadata = &ccmodel.CompactMetadata{PreTokens: pe.TokensBefore}
+		return entry, true
+	}
 	msg := pe.Message
+	if pe.Type != "message" || msg == nil {
+		return ccmodel.Entry{}, false
+	}
 	blocks := piBlocks(msg)
 	if msg.ErrorMessage != "" {
 		blocks = append(blocks, ccmodel.ContentBlock{Type: "text", Text: "API Error: " + msg.ErrorMessage})
 	}
-	if len(blocks) == 0 {
+	// A terminal assistant message may record only the stop reason.
+	terminal := msg.Role == "assistant" && (msg.StopReason == "error" || msg.StopReason == "aborted")
+	if len(blocks) == 0 && !terminal {
 		return ccmodel.Entry{}, false
 	}
 	raw, err := json.Marshal(blocks)
@@ -368,26 +382,20 @@ func piMessageEntry(sessionID string, header piSessionHeader, version string, pe
 		}
 	}
 
-	return ccmodel.Entry{
-		Type:              role,
-		SessionID:         sessionID,
-		UUID:              pe.ID,
-		ParentUUID:        pe.ParentID,
-		Timestamp:         parsePiTime(pe.Timestamp),
-		CWD:               header.CWD,
-		Version:           version,
-		Source:            "pi",
-		IsAPIErrorMessage: msg.ErrorMessage != "",
-		Usage:             usage,
-		Message: &ccmodel.Message{
-			ID:         pe.ID,
-			Role:       role,
-			Content:    raw,
-			Model:      msg.Model,
-			StopReason: msg.StopReason,
-			Usage:      usage,
-		},
-	}, true
+	entry.Type = role
+	// Both aborted and failed requests may carry an error message. Keep
+	// this diagnostic marker and the native stop reason independently.
+	entry.IsAPIErrorMessage = msg.ErrorMessage != ""
+	entry.Usage = usage
+	entry.Message = &ccmodel.Message{
+		ID:         pe.ID,
+		Role:       role,
+		Content:    raw,
+		Model:      msg.Model,
+		StopReason: msg.StopReason,
+		Usage:      usage,
+	}
+	return entry, true
 }
 
 // piBlocks converts a pi message into canonical content blocks. Tool-result

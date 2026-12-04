@@ -164,3 +164,41 @@ func TestWorkspaceHashTakesPriority(t *testing.T) {
 		t.Errorf("workspace = %q, want %q", got, hashed)
 	}
 }
+
+func TestToolResultStatuses(t *testing.T) {
+	raw := json.RawMessage(`{"type":"gemini","toolCalls":[
+		{"id":"ok","name":"read_file","status":"success","result":null},
+		{"id":"bad","name":"read_file","status":"error"},
+		{"id":"details","name":"read_file","status":"error","result":[{"functionResponse":{"response":{"error":"missing"}}}]},
+		{"id":"cancel","name":"read_file","status":"cancelled","result":[{"functionResponse":{"response":{"output":"partial"}}}]},
+		{"id":"pending","name":"read_file","status":"executing","result":null},
+		{"id":"legacy","name":"read_file","result":[{"functionResponse":{"response":{"output":"done"}}}]}
+	]}`)
+	entries, err := DecodeMessage(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || len(entries[0].Message.ToolUses()) != 6 {
+		t.Fatalf("incomplete tool batch: %+v", entries)
+	}
+	results := entries[1].Message.ToolResults()
+	want := []struct {
+		id, status, text string
+		failed           bool
+	}{
+		{"ok", "success", "null", false},
+		{"bad", "error", "", false},
+		{"details", "error", "missing", true},
+		{"cancel", "cancelled", "partial", false},
+		{"legacy", "", "done", false},
+	}
+	if len(results) != len(want) {
+		t.Fatalf("got %d results, want %d", len(results), len(want))
+	}
+	for i, w := range want {
+		r := results[i]
+		if r.ToolUseID != w.id || r.Status != w.status || r.Content != w.text || r.IsError != w.failed {
+			t.Errorf("result %d = %+v, want %+v", i, r, w)
+		}
+	}
+}

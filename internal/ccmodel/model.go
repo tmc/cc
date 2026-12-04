@@ -225,6 +225,7 @@ type ContentBlock struct {
 	ToolUseID string          `json:"tool_use_id,omitempty"`
 	Content   string          `json:"content,omitempty"`
 	IsError   bool            `json:"is_error,omitempty"`
+	Status    string          `json:"status,omitempty"` // native tool result status, when recorded
 	Path      string          `json:"path,omitempty"`
 	FilePath  string          `json:"file_path,omitempty"`
 	ImageURL  string          `json:"image_url,omitempty"`

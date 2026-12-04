@@ -181,12 +181,17 @@ func (m chatMessage) appendEntries(entries []ccmodel.Entry, sid, cwd string) []c
 				Name:  normalizeToolName(tc.Name),
 				Input: tc.Args,
 			})
-			if len(tc.Result) > 0 {
+			// A terminal status completes the call even when it has no output.
+			hasResult := len(tc.Result) > 0 && string(tc.Result) != "null"
+			if hasResult || tc.Status == "success" || tc.Status == "error" || tc.Status == "cancelled" {
+				// IsError describes an error result payload. Status also
+				// records the verdict when the payload is absent.
 				resultBlocks = append(resultBlocks, ccmodel.ContentBlock{
 					Type:      "tool_result",
 					ToolUseID: tcID,
 					Content:   extractToolResultText(tc.Result),
-					IsError:   tc.Status == "error",
+					IsError:   len(tc.Result) > 0 && tc.Status == "error",
+					Status:    tc.Status,
 				})
 			}
 		}

@@ -2,6 +2,7 @@ package piread
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,5 +164,57 @@ func TestReadFilePiUsageShapes(t *testing.T) {
 				t.Errorf("blocks = %+v; want one tool_use named Bash", blocks)
 			}
 		})
+	}
+}
+
+func TestCompactionAcrossReaders(t *testing.T) {
+	const header = `{"type":"session","version":3,"id":"test-session","cwd":"/fixture"}` + "\n"
+	const compaction = `{"type":"compaction","id":"c","parentId":"p","timestamp":"2026-01-01T10:00:00Z","tokensBefore":43}`
+	path := filepath.Join(t.TempDir(), "pi.jsonl")
+	writeTestFile(t, path, header+compaction+"\n")
+	full, err := ReadFile(t.Context(), path)
+	if err != nil || len(full) != 2 {
+		t.Fatalf("ReadFile returned %d entries, %v", len(full), err)
+	}
+	tail, _, err := ReadFileFrom(t.Context(), path, int64(len(header)))
+	if err != nil || len(tail) != 1 {
+		t.Fatalf("ReadFileFrom returned %d entries, %v", len(tail), err)
+	}
+	single, err := DecodeRecord([]byte(compaction))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, session string
+		e             ccmodel.Entry
+	}{
+		{"full", "test-session", full[1]},
+		{"tail", "test-session", tail[0]},
+		{"record", "", single},
+	} {
+		e := tt.e
+		if e.SessionID != tt.session || e.Source != "pi" || e.UUID != "c" || e.ParentUUID != "p" || e.Timestamp.IsZero() ||
+			e.Type != "system" || e.Subtype != "compact_boundary" || e.CompactMetadata == nil || e.CompactMetadata.PreTokens != 43 {
+			t.Errorf("%s compaction = %+v", tt.name, e)
+		}
+	}
+}
+
+func TestAssistantStopReasonAndErrorMessage(t *testing.T) {
+	for _, tt := range []struct {
+		reason, detail string
+		want           bool
+	}{
+		{"error", "request failed", true},
+		{"error", "", false},
+		{"aborted", "request cancelled", true},
+		{"aborted", "", false},
+		{"", "request failed", true},
+	} {
+		raw := fmt.Sprintf(`{"type":"message","message":{"role":"assistant","content":[],"stopReason":%q,"errorMessage":%q}}`, tt.reason, tt.detail)
+		e, err := DecodeRecord([]byte(raw))
+		if err != nil || e.IsAPIErrorMessage != tt.want || e.Message == nil || e.Message.StopReason != tt.reason {
+			t.Errorf("reason %q, detail %q: got %+v, %v", tt.reason, tt.detail, e, err)
+		}
 	}
 }
