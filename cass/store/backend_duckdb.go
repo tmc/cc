@@ -25,6 +25,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -40,6 +41,8 @@ import (
 // duckBackend implements Backend using DuckDB + the FTS extension.
 type duckBackend struct {
 	db          *sql.DB
+	file        *duckFile
+	ftsPath     string
 	redactor    *ccredact.Redactor
 	maxFTSBytes int
 }
@@ -49,25 +52,47 @@ func openDuckDB(cfg BackendConfig, r *ccredact.Redactor) (frictionBackend, error
 	if path == "" {
 		path = ":memory:"
 	}
+	file, err := openDuckFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if file != nil {
+		path = file.dsn
+	}
 	db, err := sql.Open("duckdb", path)
 	if err != nil {
+		file.Close()
 		return nil, fmt.Errorf("open duckdb: %w", err)
 	}
 
-	// DuckDB FTS setup.
-	for _, stmt := range []string{
-		"INSTALL fts",
-		"LOAD fts",
-	} {
+	b := &duckBackend{db: db, file: file, redactor: r, maxFTSBytes: cfg.MaxFTSBytes}
+	stmts := []string{"INSTALL fts", "LOAD fts"}
+	if file != nil {
+		if err := checkDuckSpill(context.Background(), db, file.path); err != nil {
+			b.Close()
+			return nil, err
+		}
+	} else {
+		// DuckDB can otherwise spill an in-memory index into the working directory.
+		stmts = append([]string{"SET temp_directory = ''"}, stmts...)
+	}
+	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {
-			db.Close()
+			b.Close()
 			return nil, fmt.Errorf("exec %q: %w", stmt, err)
 		}
 	}
 
-	b := &duckBackend{db: db, redactor: r, maxFTSBytes: cfg.MaxFTSBytes}
+	if file != nil {
+		// Reopen a replacement with the same extension, even if HOME changed.
+		err := db.QueryRow("SELECT install_path FROM duckdb_extensions() WHERE extension_name = 'fts'").Scan(&b.ftsPath)
+		if err != nil {
+			b.Close()
+			return nil, fmt.Errorf("locate duckdb fts extension: %w", err)
+		}
+	}
 	if err := b.migrate(); err != nil {
-		db.Close()
+		b.Close()
 		return nil, fmt.Errorf("duckdb migrate: %w", err)
 	}
 	return b, nil
@@ -208,21 +233,25 @@ func (b *duckBackend) Delete(ctx context.Context, filter cass.DeleteFilter) erro
 	return b.commitSessions(ctx, tx, true)
 }
 
-func (b *duckBackend) commitSessions(ctx context.Context, tx *sql.Tx, checkpoint bool) error {
+func (b *duckBackend) commitSessions(ctx context.Context, tx *sql.Tx, erase bool) error {
+	if erase && b.file != nil {
+		if err := checkDuckSpill(ctx, b.db, b.file.path); err != nil {
+			return err
+		}
+	}
 	// The DuckDB FTS tables are snapshots. Replace them along with the
 	// session rows so readers cannot see stale terms after commit.
 	if _, err := tx.ExecContext(ctx, `PRAGMA create_fts_index('sessions', 'id', 'title', 'content', 'agent', overwrite=1)`); err != nil {
 		return fmt.Errorf("refresh fts index: %w", err)
 	}
-	if err := tx.Commit(); err != nil || !checkpoint {
+	if err := tx.Commit(); err != nil || !erase || b.file == nil {
 		return err
 	}
-	// Discard the WAL that may contain the previous text. DuckDB has no
-	// secure_delete equivalent for blocks in the database itself.
+	// Retire the old WAL before publishing a database with a new block layout.
 	if _, err := b.db.ExecContext(ctx, "CHECKPOINT"); err != nil {
 		return fmt.Errorf("checkpoint duckdb: %w", err)
 	}
-	return nil
+	return b.rewrite(ctx)
 }
 
 func (b *duckBackend) Search(ctx context.Context, req cass.SearchRequest) (*cass.SearchResult, error) {
@@ -379,4 +408,6 @@ func (b *duckBackend) SessionCount(ctx context.Context) (int, error) {
 	return n, err
 }
 
-func (b *duckBackend) Close() error { return b.db.Close() }
+func (b *duckBackend) Close() error {
+	return errors.Join(b.db.Close(), b.file.Close())
+}

@@ -12,7 +12,19 @@ go vet ./...
 
 `cmd/cass` uses SQLite via `modernc.org/sqlite` by default (pure Go, no CGO).
 The DuckDB backend is experimental and only builds when explicitly requested
-with the `duckdb` build tag.
+with the `duckdb` build tag. Run `go test -tags duckdb -count=1 ./...` to
+exercise it.
+
+A file-backed DuckDB index copies the surviving rows and catalog to a fresh
+database on each deletion or replacement of an existing session. Allow space
+beside the index for that copy. The backend takes an exclusive writer lock at
+`<index>.lock` and uses `<index>.cass-rewrite` for the copy. A successful
+return covers the index, WAL and index-owned spill files. If a rewrite fails,
+correct the error and retry the same operation, even if the session is already
+absent from search. If reopening the replacement or loading FTS fails, close
+and reopen the backend before retrying. A file-backed index accepts its own
+spill directory or disabled spill. Use SQLite if you need a shared temporary
+directory. An in-memory DuckDB index disables disk spill.
 
 ## Code style
 
