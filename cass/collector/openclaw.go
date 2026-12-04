@@ -204,6 +204,7 @@ func (c *OpenClaw) parseSession(path, agentID string) (cass.Session, error) {
 			if ev.ID != "" {
 				// Use the canonical session ID from the header event.
 				sess.ID = ev.ID
+				sess.NativeID = ev.ID
 			}
 			if ev.CWD != "" {
 				sess.Workspace = ev.CWD

@@ -182,8 +182,8 @@ func (c *ClaudeCode) parseSession(ctx context.Context, config cass.ScanConfig, p
 	if sum.Version != "" {
 		meta["version"] = sum.Version
 	}
-	if sid := claudeSessionID(parentEntries); sid != "" {
-		meta["claude_session"] = sid
+	if tr.nativeID != "" {
+		meta["claude_session"] = tr.nativeID
 	}
 	if len(links) > 0 {
 		meta["session_links"] = links
@@ -200,6 +200,7 @@ func (c *ClaudeCode) parseSession(ctx context.Context, config cass.ScanConfig, p
 
 	session := cass.Session{
 		ID:           id,
+		NativeID:     tr.nativeID,
 		Agent:        "claude-code",
 		Title:        titleFromSummaryAndWorkflows(sum, workflows),
 		Workspace:    workspace,

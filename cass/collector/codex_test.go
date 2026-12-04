@@ -103,6 +103,15 @@ func TestCodexDetectAndScan(t *testing.T) {
 		byAgent[s.Agent] = s
 	}
 
+	for _, tt := range []struct{ agent, want string }{
+		{"codex-cli", "codex-cli-session"},
+		{"codex-app", "codex-app-session"},
+	} {
+		if got := byAgent[tt.agent].NativeID; got != tt.want {
+			t.Errorf("%s native ID = %q, want %q", tt.agent, got, tt.want)
+		}
+	}
+
 	cli := byAgent["codex-cli"]
 	if cli.ID != "codex-cli-session" {
 		t.Fatalf("codex-cli id = %q, want codex-cli-session", cli.ID)

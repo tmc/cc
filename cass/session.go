@@ -10,7 +10,10 @@ import (
 
 // Session is the normalized representation of a coding session from any agent.
 type Session struct {
+	// ID is the local index key. NativeID is the session identifier assigned
+	// by the source harness. It is empty when the source supplies none.
 	ID           string         `json:"id"`
+	NativeID     string         `json:"native_id,omitempty"`
 	Agent        string         `json:"agent"`
 	Title        string         `json:"title"`
 	Workspace    string         `json:"workspace"`

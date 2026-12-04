@@ -191,6 +191,7 @@ func (c *Codex) parseSession(ctx context.Context, config cass.ScanConfig, path s
 
 	session := cass.Session{
 		ID:         id,
+		NativeID:   sum.SessionID,
 		Agent:      agent,
 		Title:      titleFromSummary(sum),
 		Workspace:  sum.CWD,

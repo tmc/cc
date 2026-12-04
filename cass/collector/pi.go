@@ -180,6 +180,7 @@ func (c *Pi) parseSession(ctx context.Context, config cass.ScanConfig, path stri
 
 	return cass.Session{
 		ID:         id,
+		NativeID:   sum.SessionID,
 		Agent:      c.Name(),
 		Title:      titleFromSummary(sum),
 		Workspace:  sum.CWD,

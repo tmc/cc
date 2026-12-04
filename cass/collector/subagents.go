@@ -68,7 +68,7 @@ func extractSubagentRuns(ctx context.Context, sessionPath string, parentEntries 
 		run := cass.SubagentRun{
 			AgentID:         agentID,
 			ParentSessionID: parentSession.ID,
-			ParentClaudeSID: claudeSessionID(entries),
+			ParentClaudeSID: firstSessionID(entries),
 			Workspace:       parentSession.Workspace,
 			GitCommonDir:    parentSession.GitCommonDir,
 			SourcePath:      runPath,
@@ -131,18 +131,6 @@ func populateRunFromEntries(run *cass.SubagentRun, entries []cc.Entry) {
 			run.Model = e.Message.Model
 		}
 	}
-}
-
-// claudeSessionID returns the parent's Claude sessionId from the first
-// entry that carries one. Subagent entries always carry the parent's
-// sessionId per DATAMODEL §V3.
-func claudeSessionID(entries []cc.Entry) string {
-	for _, e := range entries {
-		if e.SessionID != "" {
-			return e.SessionID
-		}
-	}
-	return ""
 }
 
 // taskNotificationRecord pairs a parsed notification with the timestamps

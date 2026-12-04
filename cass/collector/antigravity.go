@@ -259,6 +259,7 @@ func (c *Antigravity) parseBrainSession(dir string) (cass.Session, error) {
 
 	return cass.Session{
 		ID:         id,
+		NativeID:   filepath.Base(dir),
 		Agent:      c.Name(),
 		Title:      antigravityTitle(entries, dir),
 		Workspace:  workspace,

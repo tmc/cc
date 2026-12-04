@@ -67,19 +67,26 @@ type chatToolCall struct {
 
 // ReadFile reads and normalizes a Gemini CLI JSON session file.
 func ReadFile(ctx context.Context, path string) ([]ccmodel.Entry, error) {
+	entries, _, err := ReadSession(ctx, path)
+	return entries, err
+}
+
+// ReadSession reads normalized entries and the sessionId from the chat file.
+// The returned ID is empty if the file only has a filename-derived identity.
+func ReadSession(ctx context.Context, path string) ([]ccmodel.Entry, string, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var sess chatFile
 	if err := json.Unmarshal(data, &sess); err != nil {
-		return nil, fmt.Errorf("geminiread: decode %s: %w", path, err)
+		return nil, "", fmt.Errorf("geminiread: decode %s: %w", path, err)
 	}
 	if sess.SessionID == "" && len(sess.Messages) == 0 {
-		return nil, fmt.Errorf("geminiread: empty session %s", path)
+		return nil, "", fmt.Errorf("geminiread: empty session %s", path)
 	}
 
 	cwd := workspaceFromPath(path, sess.ProjectHash)
@@ -103,11 +110,11 @@ func ReadFile(ctx context.Context, path string) ([]ccmodel.Entry, error) {
 
 	for _, m := range sess.Messages {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		entries = m.appendEntries(entries, sid, cwd)
 	}
-	return entries, nil
+	return entries, sess.SessionID, nil
 }
 
 // DecodeMessage normalizes one element of a chat's messages array. A tool

@@ -208,6 +208,7 @@ func (c *GeminiCLI) parseSession(ctx context.Context, config cass.ScanConfig, pa
 
 	return cass.Session{
 		ID:         id,
+		NativeID:   tr.nativeID,
 		Agent:      "gemini-cli",
 		Title:      titleFromSummary(sum),
 		Workspace:  workspace,

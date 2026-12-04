@@ -495,6 +495,7 @@ func cursorSessionFromCandidate(dbPath, workspace string, modTime time.Time, tab
 	idHint := firstCursorString(candidate.parent, "composerId", "conversationId", "sessionId", "chatId", "id")
 	session := cass.Session{
 		ID:         cursorStableID(dbPath, table, key, candidate.pointer, idHint),
+		NativeID:   idHint,
 		Agent:      "cursor",
 		Title:      cursorCandidateTitle(candidate.parent, messages, key),
 		Workspace:  workspace,

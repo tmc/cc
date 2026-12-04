@@ -113,6 +113,7 @@ func markSidechain(events []ccfriction.Event, agentID string) {
 // before merging so IDs and retry windows stay local to its transcript.
 type transcript struct {
 	parent    []cc.Entry
+	nativeID  string // recorded by the parent transcript
 	entries   []cc.Entry
 	ends      []int // boundaries between parent and child transcripts
 	workspace string
@@ -143,7 +144,7 @@ func readTranscript(ctx context.Context, config cass.ScanConfig, agent, path str
 	var tr transcript
 	var err error
 	if agent == "gemini-cli" && strings.HasSuffix(path, ".json") {
-		tr.parent, err = geminiread.ReadFile(ctx, path)
+		tr.parent, tr.nativeID, err = geminiread.ReadSession(ctx, path)
 		if len(tr.parent) > 0 {
 			tr.workspace = tr.parent[0].CWD
 			if tr.parent[0].Type == "session_meta" {
@@ -155,6 +156,7 @@ func readTranscript(ctx context.Context, config cass.ScanConfig, agent, path str
 		}
 	} else {
 		tr.parent, err = readSessionFile(ctx, config, path)
+		tr.nativeID = firstSessionID(tr.parent)
 	}
 	if err != nil {
 		return transcript{}, err
@@ -177,6 +179,16 @@ func readTranscript(ctx context.Context, config cass.ScanConfig, agent, path str
 		tr.friction = nil
 	}
 	return tr, nil
+}
+
+// firstSessionID returns the first session ID recorded in a transcript.
+func firstSessionID(entries []cc.Entry) string {
+	for _, e := range entries {
+		if e.SessionID != "" {
+			return e.SessionID
+		}
+	}
+	return ""
 }
 
 func (tr *transcript) addSubagents(ctx context.Context, config cass.ScanConfig, agent, dir string, workflow bool) error {

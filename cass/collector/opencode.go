@@ -224,6 +224,7 @@ func (c *OpenCode) parseSession(ctx context.Context, path string) (cass.Session,
 
 	return cass.Session{
 		ID:         sf.ID,
+		NativeID:   sf.ID,
 		Agent:      c.Name(),
 		Title:      title,
 		Workspace:  sf.Directory,
