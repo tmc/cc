@@ -9,6 +9,7 @@ import (
 
 	"github.com/tmc/cc/cass"
 	"github.com/tmc/cc/ccfriction"
+	"github.com/tmc/cc/ccredact"
 )
 
 // A friction_sessions row distinguishes measured zero from an old index or a
@@ -131,6 +132,8 @@ func readFriction(ctx context.Context, db *sql.DB, sessionID string, visit func(
 				}
 			}
 			data.StartedAt = time.Unix(started, 0).UTC()
+			data.Workspace = expandIndexPath(data.Workspace)
+			data.GitCommonDir = expandIndexPath(data.GitCommonDir)
 			sess = &data
 		}
 		if !seq.Valid {
@@ -160,10 +163,10 @@ func readFriction(ctx context.Context, db *sql.DB, sessionID string, visit func(
 // is atomic. A failed load leaves the session's previous events intact.
 // The count includes only committed replacements.
 func (s *DB) RefreshFriction(ctx context.Context, load func(ctx context.Context, id, agent, path string) ([]ccfriction.Event, error)) (int, error) {
-	return refreshFriction(ctx, s.db, load)
+	return refreshFriction(ctx, s.db, s.redactor, load)
 }
 
-func refreshFriction(ctx context.Context, db *sql.DB, load func(ctx context.Context, id, agent, path string) ([]ccfriction.Event, error)) (int, error) {
+func refreshFriction(ctx context.Context, db *sql.DB, redactor *ccredact.Redactor, load func(ctx context.Context, id, agent, path string) ([]ccfriction.Event, error)) (int, error) {
 	rows, err := db.QueryContext(ctx, "SELECT id FROM sessions WHERE source_path <> '' ORDER BY id")
 	if err != nil {
 		return 0, err
@@ -187,7 +190,7 @@ func refreshFriction(ctx context.Context, db *sql.DB, load func(ctx context.Cont
 		if err := ctx.Err(); err != nil {
 			return n, errors.Join(append(errs, err)...)
 		}
-		updated, err := refreshSessionFriction(ctx, db, id, load)
+		updated, err := refreshSessionFriction(ctx, db, redactor, id, load)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("refresh friction for %s: %w", id, err))
 		} else if updated {
@@ -197,7 +200,7 @@ func refreshFriction(ctx context.Context, db *sql.DB, load func(ctx context.Cont
 	return n, errors.Join(errs...)
 }
 
-func refreshSessionFriction(ctx context.Context, db *sql.DB, id string, load func(ctx context.Context, id, agent, path string) ([]ccfriction.Event, error)) (bool, error) {
+func refreshSessionFriction(ctx context.Context, db *sql.DB, redactor *ccredact.Redactor, id string, load func(ctx context.Context, id, agent, path string) ([]ccfriction.Event, error)) (bool, error) {
 	// Read the source identity in the same transaction as its replacement.
 	// A concurrent reindex or deletion cannot resurrect stale events.
 	tx, err := db.BeginTx(ctx, nil)
@@ -213,11 +216,16 @@ func refreshSessionFriction(ctx context.Context, db *sql.DB, id string, load fun
 	if err != nil {
 		return false, err
 	}
+	path = sourceFilename(path)
+	if path == "" {
+		return false, errors.New("source filename was redacted")
+	}
 	events, err := load(ctx, id, agent, path)
 	if err != nil || events == nil {
 		return false, err
 	}
-	if err := writeSessionFriction(ctx, tx, id, events); err != nil {
+	redacted := redactSession(redactor, cass.Session{Friction: events})
+	if err := writeSessionFriction(ctx, tx, id, redacted.Friction); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/tmc/cc/cass/service"
 	"github.com/tmc/cc/cass/store"
+	"github.com/tmc/cc/ccpaths"
 	"github.com/tmc/cc/ccusage"
 )
 
@@ -111,9 +112,13 @@ func findRepo(repos map[string]store.Repo, want string) (string, bool) {
 	if _, ok := repos[want]; ok {
 		return want, true
 	}
+	short := ccpaths.ShortPath(want)
+	if _, ok := repos[short]; ok {
+		return short, true
+	}
 	var hits []string
 	for dir, r := range repos {
-		if strings.Contains(r.Name, want) || strings.Contains(r.Remote, want) || strings.Contains(dir, want) {
+		if strings.Contains(r.Name, want) || strings.Contains(r.Remote, want) || strings.Contains(dir, want) || strings.Contains(dir, short) {
 			hits = append(hits, dir)
 		}
 	}

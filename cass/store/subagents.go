@@ -45,12 +45,14 @@ func (s *DB) SubagentRuns(ctx context.Context, f SubagentRunFilter) ([]SubagentR
 		args = append(args, f.ParentSessionID)
 	}
 	if f.Workspace != "" {
-		where = append(where, "r.workspace LIKE ?")
-		args = append(args, "%"+f.Workspace+"%")
+		cond, params := pathFilter("r.workspace", f.Workspace, true)
+		where = append(where, cond)
+		args = append(args, params...)
 	}
 	if f.GitCommonDir != "" {
-		where = append(where, "r.git_common_dir = ?")
-		args = append(args, f.GitCommonDir)
+		cond, params := pathFilter("r.git_common_dir", f.GitCommonDir, false)
+		where = append(where, cond)
+		args = append(args, params...)
 	}
 	if f.Model != "" {
 		where = append(where, "r.model = ?")
@@ -113,6 +115,13 @@ func (s *DB) SubagentRuns(ctx context.Context, f SubagentRunFilter) ([]SubagentR
 		); err != nil {
 			return nil, err
 		}
+		e.SourcePath = sourceFilename(e.SourcePath)
+		e.MetaPath = sourceFilename(e.MetaPath)
+		e.OutputFile = sourceFilename(e.OutputFile)
+		e.AgentDefSourcePath = sourceFilename(e.AgentDefSourcePath)
+		e.WorktreePath = expandIndexPath(e.WorktreePath)
+		e.Workspace = expandIndexPath(e.Workspace)
+		e.GitCommonDir = expandIndexPath(e.GitCommonDir)
 		e.EnqueuedAt = unixOrZero(enqUnix)
 		e.DequeuedAt = unixOrZero(deqUnix)
 		e.StartedAt = unixOrZero(startedUnix)
@@ -213,6 +222,7 @@ func (s *DB) GraphSubagents(ctx context.Context) ([]GraphSubagentRow, error) {
 		); err != nil {
 			return nil, fmt.Errorf("scan graph subagent: %w", err)
 		}
+		r.AgentDefSourcePath = sourceFilename(r.AgentDefSourcePath)
 		r.AgentDefDisabled = agentDefDisabled != 0
 		out = append(out, r)
 	}

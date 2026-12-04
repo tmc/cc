@@ -130,7 +130,8 @@ func (f UsageFilter) where() (string, []any) {
 		conds, args = append(conds, agentFilter("agent")), append(args, agentFilterArgs(f.Agent)...)
 	}
 	if f.Repo != "" {
-		conds, args = append(conds, "git_common_dir = ?"), append(args, f.Repo)
+		cond, values := pathFilter("git_common_dir", f.Repo, false)
+		conds, args = append(conds, cond), append(args, values...)
 	}
 	if f.Model != "" {
 		conds, args = append(conds, "model = ?"), append(args, f.Model)
@@ -176,7 +177,8 @@ func (f UsageFilter) hourWhere() (string, []any) {
 		conds, args = append(conds, agentFilter("agent")), append(args, agentFilterArgs(f.Agent)...)
 	}
 	if f.Repo != "" {
-		conds, args = append(conds, "git_common_dir = ?"), append(args, f.Repo)
+		cond, values := pathFilter("git_common_dir", f.Repo, false)
+		conds, args = append(conds, cond), append(args, values...)
 	}
 	if f.Model != "" {
 		conds, args = append(conds, "model = ?"), append(args, f.Model)
@@ -470,6 +472,13 @@ func (s *DB) SaveRepos(ctx context.Context, repos []Repo) error {
 		if r.GitCommonDir == "" {
 			continue
 		}
+		oldDir := r.GitCommonDir
+		redactStrings(s.redactor, &r.GitCommonDir, &r.Remote, &r.Name)
+		if oldDir != r.GitCommonDir {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM repos WHERE git_common_dir = ?", oldDir); err != nil {
+				return fmt.Errorf("remove old repo key: %w", err)
+			}
+		}
 		if _, err := stmt.ExecContext(ctx, r.GitCommonDir, r.Remote, r.Name, r.ResolvedAt); err != nil {
 			return fmt.Errorf("insert repo %s: %w", r.GitCommonDir, err)
 		}
@@ -503,7 +512,7 @@ func (s *DB) WorktreePaths(ctx context.Context) (map[string]string, error) {
 		if err := rows.Scan(&workspace, &dir); err != nil {
 			return nil, fmt.Errorf("scan worktree path: %w", err)
 		}
-		paths[workspace] = dir
+		paths[expandIndexPath(workspace)] = expandIndexPath(dir)
 	}
 	return paths, rows.Err()
 }

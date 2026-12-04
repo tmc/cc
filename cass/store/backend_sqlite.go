@@ -9,50 +9,30 @@ import (
 	"time"
 
 	"github.com/tmc/cc/cass"
-	_ "modernc.org/sqlite"
+	"github.com/tmc/cc/ccredact"
+	"github.com/tmc/cc/internal/indexredact"
 )
 
 // sqliteBackend implements Backend using SQLite FTS5.
 // It is a thin wrapper around *sql.DB so the same migrate/query logic
 // used by DB can be reused for both the default and porter variants.
 type sqliteBackend struct {
+	redactor    *ccredact.Redactor
 	db          *sql.DB
 	tokenizer   string // "unicode61" or "porter unicode61"
 	maxFTSBytes int
 }
 
-func openSQLite(cfg BackendConfig) (*sqliteBackend, error) {
-	return openSQLiteWith(cfg, "unicode61")
-}
-
-func openSQLitePorter(cfg BackendConfig) (*sqliteBackend, error) {
-	return openSQLiteWith(cfg, "porter unicode61")
-}
-
-func openSQLiteWith(cfg BackendConfig, tokenizer string) (*sqliteBackend, error) {
+func openSQLiteWith(cfg BackendConfig, tokenizer string, r *ccredact.Redactor) (*sqliteBackend, error) {
 	path := cfg.Path
 	if path == "" {
 		path = ":memory:"
 	}
-	db, err := sql.Open("sqlite", path)
+	db, err := openSQLiteWriter(path, config{maxOpenConns: 2, journalMode: "WAL", busyTimeout: 5 * time.Second})
 	if err != nil {
-		return nil, fmt.Errorf("open sqlite: %w", err)
+		return nil, err
 	}
-	db.SetMaxOpenConns(2)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxIdleTime(30 * time.Second)
-
-	for _, pragma := range []string{
-		"PRAGMA journal_mode=WAL",
-		"PRAGMA busy_timeout=5000",
-	} {
-		if _, err := db.Exec(pragma); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("exec %s: %w", pragma, err)
-		}
-	}
-
-	b := &sqliteBackend{db: db, tokenizer: tokenizer, maxFTSBytes: cfg.MaxFTSBytes}
+	b := &sqliteBackend{redactor: r, db: db, tokenizer: tokenizer, maxFTSBytes: cfg.MaxFTSBytes}
 	// maxFTSBytes == 0 means no cap; buildContentCapped handles that correctly.
 	if err := b.migrate(); err != nil {
 		db.Close()
@@ -75,10 +55,11 @@ func (b *sqliteBackend) migrate() error {
 		);`, b.tokenizer)
 
 	schema := sessionsSchema + jobsAgentsSchema + frictionSchema + ftsCreate + triggersSchema
-	if _, err := b.db.Exec(schema); err != nil {
+	if err := createSQLiteSchema(b.db, schema); err != nil {
 		return err
 	}
 	for _, col := range []string{
+		"ALTER TABLE sessions ADD COLUMN source_key TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE sessions ADD COLUMN git_common_dir TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE sessions ADD COLUMN branch TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE sessions ADD COLUMN subagent_run_count INTEGER NOT NULL DEFAULT 0",
@@ -97,6 +78,7 @@ func (b *sqliteBackend) migrate() error {
 }
 
 func (b *sqliteBackend) BatchIndex(ctx context.Context, sessions []cass.Session) error {
+	clean := prepareIndexBatch(b.redactor, sessions)
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
@@ -116,7 +98,16 @@ func (b *sqliteBackend) BatchIndex(ctx context.Context, sessions []cass.Session)
 	defer runStmt.Close()
 
 	now := time.Now().Unix()
-	for _, sess := range sessions {
+	var replaced bool
+	for i, sess := range clean {
+		// Acquire the write lock before reading the old row. Otherwise two
+		// writers can take snapshots that cannot both be upgraded to write.
+		if _, err := tx.ExecContext(ctx, "DELETE FROM subagent_runs WHERE parent_session_id = ?", sess.ID); err != nil {
+			return fmt.Errorf("clear subagent_runs %s: %w", sess.ID, err)
+		}
+		if err := checkReplacement(ctx, tx, sess.ID, &replaced); err != nil {
+			return err
+		}
 		sess.Goals = normalizeGoals(sess.Goals)
 		content := buildContentCapped(sess, b.maxFTSBytes)
 		statsJSON, _ := json.Marshal(sess.Stats)
@@ -125,7 +116,7 @@ func (b *sqliteBackend) BatchIndex(ctx context.Context, sessions []cass.Session)
 		goalCount, activeGoalCount, completedGoalCount := goalCounts(sess.Goals)
 		skillCount, selectedSkillCount, loadedSkillCount := skillCounts(sess.Skills)
 		if _, err := stmt.ExecContext(ctx,
-			sess.ID, sess.Agent, sess.Title, sess.Workspace, sess.SourcePath,
+			sess.ID, sess.Agent, sess.Title, sess.Workspace, sess.SourcePath, indexredact.SourceKey(sessions[i].SourcePath),
 			sess.StartedAt.Unix(), sess.EndedAt.Unix(), content, now,
 			sess.Stats.ToolCalls, sess.Stats.InputTokens, sess.Stats.OutputTokensSnapshot,
 			sess.Stats.FilesRead, sess.Stats.FilesWritten, sess.Stats.FilesEdited,
@@ -148,9 +139,6 @@ func (b *sqliteBackend) BatchIndex(ctx context.Context, sessions []cass.Session)
 			return err
 		}
 
-		if _, err := tx.ExecContext(ctx, "DELETE FROM subagent_runs WHERE parent_session_id = ?", sess.ID); err != nil {
-			return fmt.Errorf("clear subagent_runs %s: %w", sess.ID, err)
-		}
 		for _, run := range sess.Subagents {
 			isCompaction := 0
 			if run.IsCompaction {
@@ -168,7 +156,38 @@ func (b *sqliteBackend) BatchIndex(ctx context.Context, sessions []cass.Session)
 			}
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if replaced {
+		return truncateWAL(ctx, b.db)
+	}
+	return nil
+}
+
+func (b *sqliteBackend) Delete(ctx context.Context, filter cass.DeleteFilter) error {
+	ids, args := deleteSessionIDs(filter)
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := deleteFriction(ctx, tx, ids, args...); err != nil {
+		return err
+	}
+	if err := forgetSessionEntries(ctx, tx, "id"+ids, args...); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM subagent_runs WHERE parent_session_id"+ids, args...); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE id"+ids, args...); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return truncateWAL(ctx, b.db)
 }
 
 func (b *sqliteBackend) Search(ctx context.Context, req cass.SearchRequest) (*cass.SearchResult, error) {
@@ -196,12 +215,14 @@ func (b *sqliteBackend) Search(ctx context.Context, req cass.SearchRequest) (*ca
 		args = append(args, req.Filters.Before.Unix())
 	}
 	if req.Filters.Workspace != "" {
-		where = append(where, "s.workspace LIKE ?")
-		args = append(args, "%"+req.Filters.Workspace+"%")
+		cond, params := pathFilter("s.workspace", req.Filters.Workspace, true)
+		where = append(where, cond)
+		args = append(args, params...)
 	}
 	if req.Filters.GitCommonDir != "" {
-		where = append(where, "s.git_common_dir = ?")
-		args = append(args, req.Filters.GitCommonDir)
+		cond, params := pathFilter("s.git_common_dir", req.Filters.GitCommonDir, false)
+		where = append(where, cond)
+		args = append(args, params...)
 	}
 	if req.Filters.Team != "" {
 		where = append(where, "s.team_name = ?")
@@ -293,6 +314,7 @@ func (b *sqliteBackend) Search(ctx context.Context, req cass.SearchRequest) (*ca
 		); err != nil {
 			return nil, fmt.Errorf("scan: %w", err)
 		}
+		expandHitPaths(&h)
 		if startedUnix > 0 {
 			h.StartedAt = time.Unix(startedUnix, 0).Format(time.RFC3339)
 		}
@@ -534,7 +556,7 @@ const triggersSchema = `
 // insertSessionSQL is the upsert used by BatchIndex.
 const insertSessionSQL = `
 	INSERT OR REPLACE INTO sessions (
-		id, agent, title, workspace, source_path, started_at, ended_at, content, indexed_at,
+		id, agent, title, workspace, source_path, source_key, started_at, ended_at, content, indexed_at,
 		tool_calls, input_tokens, output_tokens, files_read, files_written, files_edited,
 		lines_written, turns, duration_secs, subagent_spawns, it2_splits, it2_sends,
 		it2_screens, it2_buffers, team_inbox_reads, team_inbox_sends, team_task_ops,
@@ -542,7 +564,7 @@ const insertSessionSQL = `
 		skill_count, selected_skill_count, loaded_skill_count, skills_json,
 		sparkline, stats_json, team_name, agent_name, is_team_lead,
 		git_common_dir, branch, subagent_run_count
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 // insertSubagentRunSQL inserts a single subagent run row.

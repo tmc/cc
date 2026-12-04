@@ -4,8 +4,12 @@
 // instructing the caller to rebuild with -tags duckdb.
 package store
 
-import "fmt"
+import (
+	"fmt"
 
-func openDuckDB(cfg BackendConfig) (frictionBackend, error) {
+	"github.com/tmc/cc/ccredact"
+)
+
+func openDuckDB(cfg BackendConfig, r *ccredact.Redactor) (frictionBackend, error) {
 	return nil, fmt.Errorf("duckdb backend requires CGO; rebuild with -tags duckdb")
 }

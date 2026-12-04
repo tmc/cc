@@ -103,6 +103,11 @@ const jobsAgentsSchema = `
 
 // SaveJob upserts a Job row.
 func (s *DB) SaveJob(ctx context.Context, j Job) error {
+	redactStrings(s.redactor, &j.Name, &j.NameSource, &j.Intent, &j.State, &j.Detail,
+		&j.Tempo, &j.Template, &j.Backend, &j.CLIVersion, &j.CWD, &j.OriginCWD)
+	j.OutputResult = redactJSONText(s.redactor, j.OutputResult)
+	j.LinkScanPath = storedSourcePath(s.redactor, j.LinkScanPath)
+	j.SourcePath = storedSourcePath(s.redactor, j.SourcePath)
 	_, err := s.db.ExecContext(ctx, `
 		INSERT OR REPLACE INTO jobs
 			(short_id, session_id, resume_session_id, name, name_source, intent,
@@ -152,6 +157,10 @@ func (s *DB) Jobs(ctx context.Context) ([]Job, error) {
 		); err != nil {
 			return nil, fmt.Errorf("scan job: %w", err)
 		}
+		j.CWD = expandIndexPath(j.CWD)
+		j.OriginCWD = expandIndexPath(j.OriginCWD)
+		j.LinkScanPath = sourceFilename(j.LinkScanPath)
+		j.SourcePath = sourceFilename(j.SourcePath)
 		out = append(out, j)
 	}
 	return out, rows.Err()
@@ -166,11 +175,28 @@ func (s *DB) JobCount(ctx context.Context) (int, error) {
 
 // SaveAgentDef upserts an AgentDef row.
 func (s *DB) SaveAgentDef(ctx context.Context, a AgentDef) error {
+	oldName := a.Name
+	redactStrings(s.redactor, &a.Name, &a.Description, &a.Version, &a.Command, &a.Searchable)
+	a.KeywordsJSON = redactJSONText(s.redactor, a.KeywordsJSON)
+	a.PatternsJSON = redactJSONText(s.redactor, a.PatternsJSON)
+	a.ToolsJSON = redactJSONText(s.redactor, a.ToolsJSON)
+	a.CapabilitiesJSON = redactJSONText(s.redactor, a.CapabilitiesJSON)
+	a.SourcePath = storedSourcePath(s.redactor, a.SourcePath)
 	disabled := 0
 	if a.Disabled {
 		disabled = 1
 	}
-	_, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin agent definition: %w", err)
+	}
+	defer tx.Rollback()
+	if a.Name != oldName {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_defs WHERE name = ?", oldName); err != nil {
+			return fmt.Errorf("remove old agent definition name: %w", err)
+		}
+	}
+	_, err = tx.ExecContext(ctx, `
 		INSERT OR REPLACE INTO agent_defs
 			(name, description, version, command, disabled,
 			 keywords_json, patterns_json, tools_json, capabilities_json,
@@ -183,7 +209,7 @@ func (s *DB) SaveAgentDef(ctx context.Context, a AgentDef) error {
 	if err != nil {
 		return fmt.Errorf("save agent def %s: %w", a.Name, err)
 	}
-	return nil
+	return tx.Commit()
 }
 
 // AgentDefs returns indexed agent definitions ordered by name.
@@ -209,6 +235,7 @@ func (s *DB) AgentDefs(ctx context.Context) ([]AgentDef, error) {
 			return nil, fmt.Errorf("scan agent def: %w", err)
 		}
 		a.Disabled = disabled != 0
+		a.SourcePath = sourceFilename(a.SourcePath)
 		out = append(out, a)
 	}
 	return out, rows.Err()

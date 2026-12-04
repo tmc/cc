@@ -6,6 +6,7 @@ import (
 	"database/sql"
 
 	"github.com/tmc/cc/cass"
+	"github.com/tmc/cc/ccredact"
 )
 
 // Backend is the minimal interface a storage engine must implement.
@@ -63,19 +64,20 @@ type BackendConfig struct {
 
 type frictionBackend interface {
 	Backend
+	Delete(ctx context.Context, filter cass.DeleteFilter) error
 	sqlDB() *sql.DB
 }
 
 // openBackend constructs the appropriate Backend for the given config.
 // DuckDB is only available when compiled with the duckdb build tag.
-func openBackend(cfg BackendConfig) (frictionBackend, error) {
+func openBackend(cfg BackendConfig, r *ccredact.Redactor) (frictionBackend, error) {
 	switch cfg.Kind {
 	case BackendDuckDB:
-		return openDuckDB(cfg)
+		return openDuckDB(cfg, r)
 	case BackendSQLitePorter:
-		return openSQLitePorter(cfg)
+		return openSQLiteWith(cfg, "porter unicode61", r)
 	default:
-		return openSQLite(cfg)
+		return openSQLiteWith(cfg, "unicode61", r)
 	}
 }
 

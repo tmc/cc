@@ -13,6 +13,7 @@ import (
 	"github.com/tmc/cc/cass"
 	"github.com/tmc/cc/cass/store"
 	"github.com/tmc/cc/ccgit"
+	"github.com/tmc/cc/ccpaths"
 )
 
 // repoAttributor resolves the repository a session's usage belongs to and
@@ -156,6 +157,9 @@ func (a *repoAttributor) note(dir, worktree string) {
 		}
 	}
 	if _, ok := a.repos[dir]; ok {
+		return
+	}
+	if _, ok := a.repos[ccpaths.ShortPath(dir)]; ok {
 		return
 	}
 	repo := store.Repo{GitCommonDir: dir, Name: repoName(dir, "")}

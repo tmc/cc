@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -194,6 +195,24 @@ func (s *Service) Index(ctx context.Context, force bool, extraPaths ...string) (
 	})
 	if err != nil {
 		return total, err
+	}
+
+	if force {
+		// Attribution reuses known repositories. Rewrite their stored paths and
+		// labels as well as those of the sessions that referred to them.
+		var repos []store.Repo
+		for _, dir := range slices.Sorted(maps.Keys(attr.repos)) {
+			repos = append(repos, attr.repos[dir])
+		}
+		if err := s.store.SaveRepos(ctx, repos); err != nil {
+			return total, fmt.Errorf("reindex repositories: %w", err)
+		}
+		if err := s.store.Compact(ctx); err != nil {
+			return total, fmt.Errorf("compact reindexed sessions: %w", err)
+		}
+		if err := cc.RedactSessionCache(); err != nil {
+			return total, fmt.Errorf("redact session cache: %w", err)
+		}
 	}
 
 	// Record last indexed time. Only reached by a walk that covered every
@@ -1039,12 +1058,8 @@ func (s *Service) Close() error {
 	return s.store.Close()
 }
 
-// indexBatch resolves each session's repository and writes the batch. Both
-// steps belong to one call so that no path can persist usage events with no
-// repository stamped on them.
-// indexBatch writes an already-attributed batch. Callers run
-// [repoAttributor.attribute] first, outside any write lock, because it forks
-// git and would otherwise serialize every collector behind one.
+// indexBatch writes an attributed batch. Store.BatchIndex redacts the stored
+// copy, so attribution can resolve the collector's original filesystem paths.
 func (s *Service) indexBatch(ctx context.Context, attr *repoAttributor, batch []cass.Session) error {
 	if err := s.store.BatchIndex(ctx, batch); err != nil {
 		return err

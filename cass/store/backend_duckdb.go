@@ -30,6 +30,8 @@ import (
 	"time"
 
 	"github.com/tmc/cc/cass"
+	"github.com/tmc/cc/ccredact"
+	"github.com/tmc/cc/internal/indexredact"
 
 	// go-duckdb registers as "duckdb" driver.
 	_ "github.com/marcboeker/go-duckdb"
@@ -38,10 +40,11 @@ import (
 // duckBackend implements Backend using DuckDB + the FTS extension.
 type duckBackend struct {
 	db          *sql.DB
+	redactor    *ccredact.Redactor
 	maxFTSBytes int
 }
 
-func openDuckDB(cfg BackendConfig) (frictionBackend, error) {
+func openDuckDB(cfg BackendConfig, r *ccredact.Redactor) (frictionBackend, error) {
 	path := cfg.Path
 	if path == "" {
 		path = ":memory:"
@@ -62,7 +65,7 @@ func openDuckDB(cfg BackendConfig) (frictionBackend, error) {
 		}
 	}
 
-	b := &duckBackend{db: db, maxFTSBytes: cfg.MaxFTSBytes}
+	b := &duckBackend{db: db, redactor: r, maxFTSBytes: cfg.MaxFTSBytes}
 	if err := b.migrate(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("duckdb migrate: %w", err)
@@ -104,6 +107,7 @@ func (b *duckBackend) migrate() error {
 			skills_json VARCHAR NOT NULL DEFAULT '[]'
 		);
 		ALTER TABLE sessions ADD COLUMN IF NOT EXISTS git_common_dir VARCHAR DEFAULT '';
+		ALTER TABLE sessions ADD COLUMN IF NOT EXISTS source_key VARCHAR DEFAULT '';
 	` + frictionSchema
 	if _, err := b.db.Exec(schema); err != nil {
 		return fmt.Errorf("create table: %w", err)
@@ -117,39 +121,26 @@ func (b *duckBackend) migrate() error {
 }
 
 func (b *duckBackend) BatchIndex(ctx context.Context, sessions []cass.Session) error {
+	if len(sessions) == 0 {
+		return nil
+	}
+	clean := prepareIndexBatch(b.redactor, sessions)
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
 
-	// DuckDB supports INSERT OR REPLACE via INSERT ... ON CONFLICT DO UPDATE.
 	stmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO sessions (
-			id, agent, title, workspace, source_path, git_common_dir,
+		INSERT OR REPLACE INTO sessions (
+			id, agent, title, workspace, source_path, source_key, git_common_dir,
 			started_at, ended_at, content, indexed_at,
 			tool_calls, input_tokens, output_tokens,
 			files_edited, lines_written, turns, duration_secs,
 			sparkline, stats_json, team_name, agent_name, is_team_lead,
 			goal_count, active_goal_count, completed_goal_count, goals_json,
 			skill_count, selected_skill_count, loaded_skill_count, skills_json
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET
-			agent=excluded.agent, title=excluded.title,
-			workspace=excluded.workspace, git_common_dir=excluded.git_common_dir,
-			source_path=excluded.source_path, started_at=excluded.started_at,
-			ended_at=excluded.ended_at, content=excluded.content,
-			indexed_at=excluded.indexed_at,
-			input_tokens=excluded.input_tokens, output_tokens=excluded.output_tokens,
-			stats_json=excluded.stats_json,
-			goal_count=excluded.goal_count,
-			active_goal_count=excluded.active_goal_count,
-			completed_goal_count=excluded.completed_goal_count,
-			goals_json=excluded.goals_json,
-			skill_count=excluded.skill_count,
-			selected_skill_count=excluded.selected_skill_count,
-			loaded_skill_count=excluded.loaded_skill_count,
-			skills_json=excluded.skills_json
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		return fmt.Errorf("prepare: %w", err)
@@ -163,9 +154,13 @@ func (b *duckBackend) BatchIndex(ctx context.Context, sessions []cass.Session) e
 		last[sess.ID] = i
 	}
 	now := time.Now().Unix()
-	for i, sess := range sessions {
+	var replaced bool
+	for i, sess := range clean {
 		if last[sess.ID] != i {
 			continue
+		}
+		if err := checkReplacement(ctx, tx, sess.ID, &replaced); err != nil {
+			return err
 		}
 		sess.Goals = normalizeGoals(sess.Goals)
 		content := buildContentCapped(sess, b.maxFTSBytes)
@@ -175,7 +170,7 @@ func (b *duckBackend) BatchIndex(ctx context.Context, sessions []cass.Session) e
 		goalCount, activeGoalCount, completedGoalCount := goalCounts(sess.Goals)
 		skillCount, selectedSkillCount, loadedSkillCount := skillCounts(sess.Skills)
 		if _, err := stmt.ExecContext(ctx,
-			sess.ID, sess.Agent, sess.Title, sess.Workspace, sess.SourcePath, sess.GitCommonDir,
+			sess.ID, sess.Agent, sess.Title, sess.Workspace, sess.SourcePath, indexredact.SourceKey(sessions[i].SourcePath), sess.GitCommonDir,
 			sess.StartedAt.Unix(), sess.EndedAt.Unix(), content, now,
 			sess.Stats.ToolCalls, sess.Stats.InputTokens, sess.Stats.OutputTokensSnapshot,
 			sess.Stats.FilesEdited, sess.Stats.LinesWritten, sess.Stats.Turns, sess.Stats.DurationSecs,
@@ -190,13 +185,44 @@ func (b *duckBackend) BatchIndex(ctx context.Context, sessions []cass.Session) e
 			return err
 		}
 	}
-	// DuckDB snapshots the indexed text when create_fts_index runs.
-	if len(sessions) > 0 {
-		if _, err := tx.ExecContext(ctx, `PRAGMA create_fts_index('sessions', 'id', 'title', 'content', 'agent', overwrite=1)`); err != nil {
-			return fmt.Errorf("refresh fts index: %w", err)
-		}
+	return b.commitSessions(ctx, tx, replaced)
+}
+
+func (b *duckBackend) Delete(ctx context.Context, filter cass.DeleteFilter) error {
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin delete: %w", err)
 	}
-	return tx.Commit()
+	defer tx.Rollback()
+
+	ids, args := deleteSessionIDs(filter)
+	if err := forgetSessionEntries(ctx, tx, "id"+ids, args...); err != nil {
+		return err
+	}
+	if err := deleteFriction(ctx, tx, ids, args...); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE id"+ids, args...); err != nil {
+		return fmt.Errorf("delete sessions: %w", err)
+	}
+	return b.commitSessions(ctx, tx, true)
+}
+
+func (b *duckBackend) commitSessions(ctx context.Context, tx *sql.Tx, checkpoint bool) error {
+	// The DuckDB FTS tables are snapshots. Replace them along with the
+	// session rows so readers cannot see stale terms after commit.
+	if _, err := tx.ExecContext(ctx, `PRAGMA create_fts_index('sessions', 'id', 'title', 'content', 'agent', overwrite=1)`); err != nil {
+		return fmt.Errorf("refresh fts index: %w", err)
+	}
+	if err := tx.Commit(); err != nil || !checkpoint {
+		return err
+	}
+	// Discard the WAL that may contain the previous text. DuckDB has no
+	// secure_delete equivalent for blocks in the database itself.
+	if _, err := b.db.ExecContext(ctx, "CHECKPOINT"); err != nil {
+		return fmt.Errorf("checkpoint duckdb: %w", err)
+	}
+	return nil
 }
 
 func (b *duckBackend) Search(ctx context.Context, req cass.SearchRequest) (*cass.SearchResult, error) {
@@ -226,8 +252,9 @@ func (b *duckBackend) Search(ctx context.Context, req cass.SearchRequest) (*cass
 		args = append(args, req.Filters.Before.Unix())
 	}
 	if req.Filters.Workspace != "" {
-		where = append(where, "workspace LIKE ?")
-		args = append(args, "%"+req.Filters.Workspace+"%")
+		cond, params := pathFilter("workspace", req.Filters.Workspace, true)
+		where = append(where, cond)
+		args = append(args, params...)
 	}
 	if req.Filters.Team != "" {
 		where = append(where, "team_name = ?")
@@ -312,6 +339,7 @@ func (b *duckBackend) Search(ctx context.Context, req cass.SearchRequest) (*cass
 		); err != nil {
 			return nil, fmt.Errorf("scan: %w", err)
 		}
+		expandHitPaths(&h)
 		if startedUnix > 0 {
 			h.StartedAt = time.Unix(startedUnix, 0).Format(time.RFC3339)
 		}

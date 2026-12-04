@@ -107,29 +107,13 @@ func usageHour(ts int64) int64 { return ts / 3600 }
 // that the rollup can be recomputed for exactly those hours after the rows are
 // replaced.
 func sessionUsageHours(ctx context.Context, tx *sql.Tx, sessionID string, hours map[int64]bool) error {
-	rows, err := tx.QueryContext(ctx, "SELECT DISTINCT ts/3600 FROM usage_events WHERE session_id = ?", sessionID)
-	if err != nil {
-		return fmt.Errorf("usage hours %s: %w", sessionID, err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var h int64
-		if err := rows.Scan(&h); err != nil {
-			return err
-		}
-		hours[h] = true
-	}
-	return rows.Err()
+	return collectUsageHours(ctx, tx, "session_id = ?", hours, sessionID)
 }
 
-// agentUsageHours returns the hours the usage rows of one harness's sessions
-// touch.
-func agentUsageHours(ctx context.Context, tx *sql.Tx, agent string, hours map[int64]bool) error {
-	rows, err := tx.QueryContext(ctx,
-		"SELECT DISTINCT ts/3600 FROM usage_events WHERE session_id IN (SELECT id FROM sessions WHERE "+agentFilter("agent")+")",
-		agentFilterArgs(agent)...)
+func collectUsageHours(ctx context.Context, tx *sql.Tx, where string, hours map[int64]bool, args ...any) error {
+	rows, err := tx.QueryContext(ctx, "SELECT DISTINCT ts/3600 FROM usage_events WHERE "+where, args...)
 	if err != nil {
-		return fmt.Errorf("usage hours for %s: %w", agent, err)
+		return fmt.Errorf("usage hours: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {

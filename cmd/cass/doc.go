@@ -37,6 +37,15 @@
 //	-json       Emit machine-readable JSON instead of text.
 //	-v          Verbose logging.
 //
+// # Index redaction
+//
+// By default cass redacts session text and rewrites the home directory before
+// writing its search index. The cc session-entry cache uses the same setting.
+// Set CC_INDEX_REDACT=false to store text without redaction. After enabling
+// redaction on an existing index, run cass index --force to index the
+// available source sessions again. Agent transcript files retain their
+// original contents.
+//
 // # Search flags
 //
 // These apply to both search and resume:

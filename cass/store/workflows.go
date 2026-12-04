@@ -46,6 +46,12 @@ type WorkflowRow struct {
 	Result string `json:"result"`
 }
 
+func (w *WorkflowRow) expandPaths() {
+	w.ScriptPath = sourceFilename(w.ScriptPath)
+	w.TranscriptDir = sourceFilename(w.TranscriptDir)
+	w.SourcePath = sourceFilename(w.SourcePath)
+}
+
 const workflowsSchema = `
 	CREATE TABLE IF NOT EXISTS workflows (
 		parent_session_id TEXT NOT NULL,
@@ -148,6 +154,7 @@ func (s *DB) WorkflowsByParentIDs(ctx context.Context, parentSessionIDs []string
 		); err != nil {
 			return nil, fmt.Errorf("scan workflow by parent ids: %w", err)
 		}
+		w.expandPaths()
 		out[w.ParentSessionID] = append(out[w.ParentSessionID], w)
 	}
 	return out, rows.Err()
@@ -181,6 +188,7 @@ func scanWorkflowRows(rows *sql.Rows) ([]WorkflowRow, error) {
 		); err != nil {
 			return nil, fmt.Errorf("scan workflow: %w", err)
 		}
+		w.expandPaths()
 		out = append(out, w)
 	}
 	return out, rows.Err()

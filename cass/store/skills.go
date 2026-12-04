@@ -106,7 +106,8 @@ func (s *DB) ReplaceSessionSkills(ctx context.Context, sessions []cass.Session) 
 		if err != nil {
 			return n, fmt.Errorf("look up session %s: %w", sess.ID, err)
 		}
-		if err := writeSessionSkills(ctx, tx, stmt, sess.ID, agent, sess.Skills); err != nil {
+		redacted := redactSession(s.redactor, cass.Session{Skills: sess.Skills})
+		if err := writeSessionSkills(ctx, tx, stmt, sess.ID, agent, redacted.Skills); err != nil {
 			return n, err
 		}
 		n++
@@ -182,8 +183,9 @@ func skillWhere(q cass.SkillQuery) (string, []any) {
 		args = append(args, agentFilterArgs(q.Agent)...)
 	}
 	if q.Workspace != "" {
-		where = append(where, "s.workspace LIKE ?")
-		args = append(args, "%"+q.Workspace+"%")
+		cond, params := pathFilter("s.workspace", q.Workspace, true)
+		where = append(where, cond)
+		args = append(args, params...)
 	}
 	if !q.Since.IsZero() {
 		// NAC records no message times, so fall back to the session's end.
@@ -243,6 +245,8 @@ func (s *DB) SkillSessions(ctx context.Context, q cass.SkillQuery) ([]cass.Skill
 			out[n-1].Skills = append(out[n-1].Skills, sk)
 			continue
 		}
+		ss.SourcePath = sourceFilename(ss.SourcePath)
+		ss.Workspace = expandIndexPath(ss.Workspace)
 		if started > 0 {
 			ss.StartedAt = time.Unix(started, 0).Format(time.RFC3339)
 		}

@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/tmc/cc/cass"
+	"github.com/tmc/cc/ccredact"
+	"github.com/tmc/cc/internal/indexredact"
 
 	_ "modernc.org/sqlite"
 )
@@ -22,6 +24,7 @@ import (
 type DB struct {
 	db       *sql.DB
 	snapshot *indexSnapshot
+	redactor *ccredact.Redactor
 
 	dedupMu sync.Mutex
 	dedup   map[string]UsageDedup // duplicated requests removed, by harness
@@ -91,30 +94,15 @@ func New(dbPath string, opts ...Option) (*DB, error) {
 	if cfg.readOnly {
 		return openReadOnly(dbPath, cfg)
 	}
-	if dbPath == ":memory:" {
-		cfg.maxOpenConns = 1
-	}
-	db, err := sql.Open("sqlite", dbPath)
+	redactor, err := indexredact.New()
 	if err != nil {
-		return nil, fmt.Errorf("open db: %w", err)
+		return nil, err
 	}
-	// SQLite only supports one writer at a time. Limit the pool to avoid
-	// holding idle connections that extend WAL checkpoints or cause SQLITE_BUSY.
-	db.SetMaxOpenConns(cfg.maxOpenConns)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxIdleTime(30 * time.Second)
-
-	// Enable journal mode for concurrent reads and busy timeout for contention.
-	for _, pragma := range []string{
-		fmt.Sprintf("PRAGMA journal_mode=%s", cfg.journalMode),
-		fmt.Sprintf("PRAGMA busy_timeout=%d", cfg.busyTimeout.Milliseconds()),
-	} {
-		if _, err := db.Exec(pragma); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("exec %s: %w", pragma, err)
-		}
+	db, err := openSQLiteWriter(dbPath, cfg)
+	if err != nil {
+		return nil, err
 	}
-	s := &DB{db: db}
+	s := &DB{db: db, redactor: redactor}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
@@ -243,6 +231,8 @@ func (s *DB) migrate() error {
 			started_at INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (iterm_session, claude_session)
 		);
+
+		CREATE INDEX IF NOT EXISTS idx_mapping_cass_session ON session_mapping(cass_session);
 
 		CREATE TABLE IF NOT EXISTS metadata (
 			key TEXT PRIMARY KEY,
@@ -416,12 +406,12 @@ func (s *DB) migrate() error {
 			VALUES (new.rowid, new.title, new.content, new.agent);
 		END;
 	`
-	_, err := s.db.Exec(schema)
-	if err != nil {
+	if err := createSQLiteSchema(s.db, schema); err != nil {
 		return err
 	}
 	// Best-effort migrations for columns added after initial schema.
 	for _, col := range []string{
+		"ALTER TABLE sessions ADD COLUMN source_key TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE sessions ADD COLUMN sparkline TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE sessions ADD COLUMN team_name TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE sessions ADD COLUMN agent_name TEXT NOT NULL DEFAULT ''",
@@ -488,20 +478,15 @@ func (s *DB) migrate() error {
 
 // BatchIndex adds or updates sessions atomically.
 func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
+	clean := prepareIndexBatch(s.redactor, sessions)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
 
-	// REPLACE deletes the old row. Its delete trigger must remove the old
-	// FTS postings before another session can reuse that rowid. The pragma
-	// is per connection, so set it on the transaction that does the writes.
-	if _, err := tx.ExecContext(ctx, "PRAGMA recursive_triggers=ON"); err != nil {
-		return fmt.Errorf("enable recursive triggers: %w", err)
-	}
 	sessStmt, err := tx.PrepareContext(ctx, `
-		INSERT OR REPLACE INTO sessions (id, agent, title, workspace, source_path, started_at, ended_at, content, indexed_at,
+		INSERT OR REPLACE INTO sessions (id, agent, title, workspace, source_path, source_key, started_at, ended_at, content, indexed_at,
 			tool_calls, input_tokens, output_tokens, files_read, files_written, files_edited, lines_written,
 			turns, duration_secs, subagent_spawns, it2_splits, it2_sends, it2_screens, it2_buffers,
 			team_inbox_reads, team_inbox_sends, team_task_ops, team_spawns,
@@ -509,7 +494,7 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 			skill_count, selected_skill_count, loaded_skill_count, skills_json, sparkline, stats_json,
 			team_name, agent_name, is_team_lead, git_common_dir, branch, subagent_run_count,
 			workflow_runs, workflow_agent_runs, workflow_task_ops)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		return fmt.Errorf("prepare sessions: %w", err)
@@ -589,7 +574,16 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 	usageHours := make(map[int64]bool)
 
 	now := time.Now().Unix()
-	for _, sess := range sessions {
+	var replaced bool
+	for i, sess := range clean {
+		// Acquire the write lock before reading the old row. Otherwise two
+		// writers can take snapshots that cannot both be upgraded to write.
+		if _, err := tx.ExecContext(ctx, "DELETE FROM subagent_runs WHERE parent_session_id = ?", sess.ID); err != nil {
+			return fmt.Errorf("clear subagent_runs %s: %w", sess.ID, err)
+		}
+		if err := checkReplacement(ctx, tx, sess.ID, &replaced); err != nil {
+			return err
+		}
 		sess.Goals = normalizeGoals(sess.Goals)
 		content := buildContent(sess)
 		statsJSON, _ := json.Marshal(sess.Stats)
@@ -602,7 +596,7 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 			sess.Agent,
 			sess.Title,
 			sess.Workspace,
-			sess.SourcePath,
+			sess.SourcePath, indexredact.SourceKey(sessions[i].SourcePath),
 			sess.StartedAt.Unix(),
 			sess.EndedAt.Unix(),
 			content,
@@ -664,10 +658,7 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 			}
 		}
 
-		// Subagent runs: clear and reinsert for this session.
-		if _, err := tx.ExecContext(ctx, "DELETE FROM subagent_runs WHERE parent_session_id = ?", sess.ID); err != nil {
-			return fmt.Errorf("clear subagent_runs %s: %w", sess.ID, err)
-		}
+		// Store the replacement subagent runs.
 		for _, run := range sess.Subagents {
 			isCompaction := 0
 			if run.IsCompaction {
@@ -819,6 +810,12 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 			}
 		}
 
+		// A mapping can also have been recorded by an earlier request or
+		// SaveMapping. Refresh its copy even if this scan has no iTerm ID.
+		if _, err := tx.ExecContext(ctx, "UPDATE session_mapping SET title = ?, workspace = ? WHERE cass_session = ?", sess.Title, sess.Workspace, sess.ID); err != nil {
+			return fmt.Errorf("refresh session mappings: %w", err)
+		}
+
 		// Store iTerm2 <-> Claude session mapping.
 		claudeSID := claudeSessionIDForSession(sess)
 		if itermSID, ok := sess.Metadata["iterm_session"].(string); ok && itermSID != "" {
@@ -831,11 +828,12 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 		}
 
 		// Store session links.
+		if _, err := tx.ExecContext(ctx, "DELETE FROM session_links WHERE session_id = ?", sess.ID); err != nil {
+			return fmt.Errorf("clear session links: %w", err)
+		}
 		if links, ok := sess.Metadata["session_links"].([]cass.SessionLink); ok {
-			// Clear old links for this session.
-			tx.ExecContext(ctx, "DELETE FROM session_links WHERE session_id = ?", sess.ID)
 			for _, link := range links {
-				linkStmt.ExecContext(ctx,
+				if _, err := linkStmt.ExecContext(ctx,
 					sess.ID,
 					link.SourceSession,
 					link.TargetSession,
@@ -844,7 +842,9 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 					link.Text,
 					link.Timestamp,
 					link.TeamName,
-				)
+				); err != nil {
+					return fmt.Errorf("insert session link: %w", err)
+				}
 			}
 		}
 	}
@@ -854,6 +854,9 @@ func (s *DB) BatchIndex(ctx context.Context, sessions []cass.Session) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	if replaced {
+		return truncateWAL(ctx, s.db)
 	}
 	// Checkpoint WAL after each batch to prevent unbounded WAL growth.
 	s.db.ExecContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)")
@@ -905,12 +908,14 @@ func (s *DB) Search(ctx context.Context, req cass.SearchRequest) (*cass.SearchRe
 		args = append(args, req.Filters.Before.Unix())
 	}
 	if req.Filters.Workspace != "" {
-		where = append(where, "s.workspace LIKE ?")
-		args = append(args, "%"+req.Filters.Workspace+"%")
+		cond, params := pathFilter("s.workspace", req.Filters.Workspace, true)
+		where = append(where, cond)
+		args = append(args, params...)
 	}
 	if req.Filters.GitCommonDir != "" {
-		where = append(where, "s.git_common_dir = ?")
-		args = append(args, req.Filters.GitCommonDir)
+		cond, params := pathFilter("s.git_common_dir", req.Filters.GitCommonDir, false)
+		where = append(where, cond)
+		args = append(args, params...)
 	}
 	if req.Filters.Team != "" {
 		where = append(where, "s.team_name = ?")
@@ -1235,6 +1240,7 @@ func (s *DB) foldWorkflows(ctx context.Context, hits []cass.Hit, query string) e
 		); err != nil {
 			return fmt.Errorf("scan folded workflow: %w", err)
 		}
+		w.expandPaths()
 		h := byID[w.ParentSessionID]
 		if h == nil {
 			continue
@@ -1242,6 +1248,10 @@ func (s *DB) foldWorkflows(ctx context.Context, hits []cass.Hit, query string) e
 		var agents []cass.WorkflowAgent
 		if w.AgentsJSON != "" && w.AgentsJSON != "[]" {
 			_ = json.Unmarshal([]byte(w.AgentsJSON), &agents)
+			for i := range agents {
+				agents[i].SourcePath = sourceFilename(agents[i].SourcePath)
+				agents[i].WorktreePath = expandIndexPath(agents[i].WorktreePath)
+			}
 		}
 		var phases []cass.WorkflowPhase
 		if w.PhasesJSON != "" && w.PhasesJSON != "[]" {
@@ -1348,125 +1358,62 @@ func termsMatch(hay string, terms []string) bool {
 
 // Delete removes sessions matching the filter.
 func (s *DB) Delete(ctx context.Context, filter cass.DeleteFilter) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
-	}
-	defer tx.Rollback()
-
-	if err := deleteSessions(ctx, tx, filter); err != nil {
-		return err
-	}
-	return tx.Commit()
+	ids, args := deleteSessionIDs(filter)
+	return s.delete(ctx, ids, args...)
 }
 
 // DeleteSource removes a session only if the indexed row matches the
 // retracting source. A session from another collector or store is left alone.
 func (s *DB) DeleteSource(ctx context.Context, agent, id, sourcePath string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
-	}
-	defer tx.Rollback()
-
-	var found bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM sessions WHERE agent = ? AND id = ? AND source_path = ?
-	)`, agent, id, sourcePath).Scan(&found)
-	if err != nil {
-		return fmt.Errorf("find retracted session: %w", err)
-	}
-	if !found {
-		return nil
-	}
-	if err := deleteSessions(ctx, tx, cass.DeleteFilter{IDs: []string{id}}); err != nil {
-		return err
-	}
-	return tx.Commit()
+	// Older rows have their original filename and no fingerprint. Never compare
+	// a retraction against a shortened filename from a newer row.
+	return s.delete(ctx, " IN (SELECT id FROM sessions WHERE agent = ? AND id = ? AND (source_key = ? OR (source_key = '' AND source_path = ?)))",
+		agent, id, indexredact.SourceKey(sourcePath), sourcePath)
 }
 
-func deleteSessions(ctx context.Context, tx *sql.Tx, filter cass.DeleteFilter) error {
-	// The rollup covers whatever usage_events holds, so the hours the deleted
-	// rows touched are recomputed from what survives.
-	usageHours := make(map[int64]bool)
-
-	if len(filter.IDs) > 0 {
-		placeholders := strings.Repeat("?,", len(filter.IDs))
-		placeholders = placeholders[:len(placeholders)-1]
-		args := make([]any, len(filter.IDs))
-		for i, id := range filter.IDs {
-			args[i] = id
-		}
-		if err := deleteFriction(ctx, tx, "IN ("+placeholders+")", args...); err != nil {
-			return err
-		}
-		// Delete child rows first; we don't rely on FK cascade because
-		// SQLite's foreign_keys pragma is off by default per connection.
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf("DELETE FROM subagent_runs WHERE parent_session_id IN (%s)", placeholders), args...); err != nil {
-			return fmt.Errorf("delete subagent_runs by id: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf("DELETE FROM workflows WHERE parent_session_id IN (%s)", placeholders), args...); err != nil {
-			return fmt.Errorf("delete workflows by id: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf("DELETE FROM session_skills WHERE session_id IN (%s)", placeholders), args...); err != nil {
-			return fmt.Errorf("delete session_skills by id: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf("DELETE FROM artifact_events WHERE session_id IN (%s)", placeholders), args...); err != nil {
-			return fmt.Errorf("delete artifact events by id: %w", err)
-		}
-		for _, id := range filter.IDs {
-			if err := sessionUsageHours(ctx, tx, id, usageHours); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf("DELETE FROM usage_events WHERE session_id IN (%s)", placeholders), args...); err != nil {
-			return fmt.Errorf("delete usage events by id: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf("DELETE FROM sessions WHERE id IN (%s)", placeholders), args...); err != nil {
-			return fmt.Errorf("delete by id: %w", err)
-		}
+func (s *DB) delete(ctx context.Context, ids string, args ...any) error {
+	if s.snapshot != nil {
+		return errors.New("delete from read-only index")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin delete: %w", err)
+	}
+	defer tx.Rollback()
+	if err := deleteFriction(ctx, tx, ids, args...); err != nil {
+		return err
+	}
+	if err := forgetSessionEntries(ctx, tx, "id"+ids, args...); err != nil {
+		return err
 	}
 
-	if filter.Agent != "" {
-		if err := deleteFriction(ctx, tx, "IN (SELECT id FROM sessions WHERE "+agentFilter("agent")+")", agentFilterArgs(filter.Agent)...); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx,
-			"DELETE FROM subagent_runs WHERE parent_session_id IN (SELECT id FROM sessions WHERE "+agentFilter("agent")+")",
-			agentFilterArgs(filter.Agent)...,
-		); err != nil {
-			return fmt.Errorf("delete subagent_runs by agent: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx,
-			"DELETE FROM workflows WHERE parent_session_id IN (SELECT id FROM sessions WHERE "+agentFilter("agent")+")",
-			agentFilterArgs(filter.Agent)...,
-		); err != nil {
-			return fmt.Errorf("delete workflows by agent: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM session_skills WHERE "+agentFilter("agent"), agentFilterArgs(filter.Agent)...); err != nil {
-			return fmt.Errorf("delete session_skills by agent: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx,
-			"DELETE FROM artifact_events WHERE session_id IN (SELECT id FROM sessions WHERE "+agentFilter("agent")+")",
-			agentFilterArgs(filter.Agent)...,
-		); err != nil {
-			return fmt.Errorf("delete artifact events by agent: %w", err)
-		}
-		if err := agentUsageHours(ctx, tx, filter.Agent, usageHours); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx,
-			"DELETE FROM usage_events WHERE session_id IN (SELECT id FROM sessions WHERE "+agentFilter("agent")+")",
-			agentFilterArgs(filter.Agent)...,
-		); err != nil {
-			return fmt.Errorf("delete usage events by agent: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE "+agentFilter("agent"), agentFilterArgs(filter.Agent)...); err != nil {
-			return fmt.Errorf("delete by agent: %w", err)
+	hours := make(map[int64]bool)
+	if err := collectUsageHours(ctx, tx, "session_id"+ids, hours, args...); err != nil {
+		return err
+	}
+	// Foreign keys are optional. Remove all copies of the session's text,
+	// including links and the title and workspace kept in iTerm mappings.
+	for _, tableKey := range []string{
+		"subagent_runs WHERE parent_session_id", "workflows WHERE parent_session_id",
+		"session_skills WHERE session_id", "artifact_events WHERE session_id",
+		"usage_events WHERE session_id", "session_links WHERE session_id", "session_mapping WHERE cass_session",
+	} {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+tableKey+ids, args...); err != nil {
+			return fmt.Errorf("delete %s: %w", tableKey, err)
 		}
 	}
-
-	return recomputeUsageHours(ctx, tx, usageHours)
+	if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE id"+ids, args...); err != nil {
+		return err
+	}
+	if err := recomputeUsageHours(ctx, tx, hours); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// Also checkpoint when the row is already gone: a previous delete may
+	// have committed while a reader prevented its WAL from being truncated.
+	return truncateWAL(ctx, s.db)
 }
 
 // agentFilter returns a SQL WHERE clause for matching agent names.
@@ -1512,7 +1459,14 @@ func (s *DB) Meta(ctx context.Context, key string) (string, error) {
 func (s *DB) SourcePath(ctx context.Context, id string) (string, error) {
 	var path string
 	err := s.db.QueryRowContext(ctx, `SELECT source_path FROM sessions WHERE id = ?`, id).Scan(&path)
-	return path, err
+	if err != nil {
+		return "", err
+	}
+	file := sourceFilename(path)
+	if path != "" && file == "" {
+		return "", fmt.Errorf("source filename was redacted")
+	}
+	return file, nil
 }
 
 // ClaudeSessionSources returns indexed Claude Code session transcripts. When
@@ -1538,6 +1492,11 @@ func (s *DB) ClaudeSessionSources(ctx context.Context, ids []string) ([]SessionS
 		if err := rows.Scan(&source.SessionID, &source.SourcePath); err != nil {
 			return nil, fmt.Errorf("scan Claude session source: %w", err)
 		}
+		file := sourceFilename(source.SourcePath)
+		if source.SourcePath != "" && file == "" {
+			return nil, fmt.Errorf("source filename for session %s was redacted", source.SessionID)
+		}
+		source.SourcePath = file
 		sources = append(sources, source)
 	}
 	if err := rows.Err(); err != nil {
@@ -1549,6 +1508,7 @@ func (s *DB) ClaudeSessionSources(ctx context.Context, ids []string) ([]SessionS
 // BackfillArtifactEvents replaces one session's publication events without
 // changing the session row or its full-text index.
 func (s *DB) BackfillArtifactEvents(ctx context.Context, sessionID string, artifacts []cass.Artifact) error {
+	artifacts = redactSession(s.redactor, cass.Session{Artifacts: artifacts}).Artifacts
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin artifact event backfill: %w", err)
@@ -1614,6 +1574,7 @@ func scanHit(row hitScanner) (cass.Hit, error) {
 	); err != nil {
 		return cass.Hit{}, err
 	}
+	expandHitPaths(&h)
 	if startedUnix > 0 {
 		h.StartedAt = time.Unix(startedUnix, 0).Format(time.RFC3339)
 	}
@@ -1647,6 +1608,7 @@ func scanSummaryHit(row hitScanner) (cass.Hit, error) {
 	); err != nil {
 		return cass.Hit{}, err
 	}
+	expandHitPaths(&h)
 	if startedUnix > 0 {
 		h.StartedAt = time.Unix(startedUnix, 0).Format(time.RFC3339)
 	}
@@ -2040,7 +2002,7 @@ func upsertRequestMappingsForSession(ctx context.Context, q mappingQueryer, sess
 	return rows.Err()
 }
 
-func upsertRequestMappings(ctx context.Context, q mappingQueryer, requests []cass.APIRequest) error {
+func (s *DB) upsertRequestMappings(ctx context.Context, q mappingQueryer, requests []cass.APIRequest) error {
 	type key struct {
 		itermSID  string
 		claudeSID string
@@ -2063,6 +2025,7 @@ func upsertRequestMappings(ctx context.Context, q mappingQueryer, requests []cas
 		if startedAt == 0 {
 			startedAt = ts
 		}
+		redactStrings(s.redactor, &workspace, &title)
 		if err := upsertSessionMapping(ctx, q, k.itermSID, k.claudeSID, cassSID, workspace, title, startedAt); err != nil {
 			return err
 		}
@@ -2090,6 +2053,7 @@ func lookupSessionForRequestID(ctx context.Context, q mappingQueryer, sessionID 
 
 // SaveMapping stores a mapping between iTerm2 session, Claude session, and CASS session IDs.
 func (s *DB) SaveMapping(ctx context.Context, itermSID, claudeSID, cassSID, workspace, title string, startedAt int64) error {
+	redactStrings(s.redactor, &workspace, &title)
 	return upsertSessionMapping(ctx, s.db, itermSID, claudeSID, cassSID, workspace, title, startedAt)
 }
 
@@ -2115,6 +2079,7 @@ func (s *DB) Mappings(ctx context.Context, filter string) ([]SessionMapping, err
 		if err := rows.Scan(&m.ItermSession, &m.ClaudeSession, &m.CASSSession, &m.Workspace, &m.Title, &m.StartedAt); err != nil {
 			return nil, err
 		}
+		m.Workspace = expandIndexPath(m.Workspace)
 		mappings = append(mappings, m)
 	}
 	return mappings, rows.Err()
@@ -2205,8 +2170,8 @@ func (s *DB) Goals(ctx context.Context, status string, limit int) ([]cass.GoalHi
 				SessionID:  sessionID,
 				Agent:      agent,
 				Title:      title,
-				Workspace:  workspace,
-				SourcePath: sourcePath,
+				Workspace:  expandIndexPath(workspace),
+				SourcePath: sourceFilename(sourcePath),
 				StartedAt:  started,
 				EndedAt:    ended,
 			})
@@ -2817,9 +2782,16 @@ func (s *DB) BatchIndexRequests(ctx context.Context, requests []cass.APIRequest)
 
 	now := time.Now().Unix()
 	for _, r := range requests {
+		r.SourceFile = storedSourcePath(s.redactor, r.SourceFile)
+		redactStrings(s.redactor, &r.Model, &r.ModelFamily, &r.Purpose, &r.StopReason)
 		breakdownJSON := "{}"
 		if r.Breakdown != nil {
-			if b, err := json.Marshal(r.Breakdown); err == nil {
+			breakdown := *r.Breakdown
+			breakdown.ToolBytes = redactCounts(s.redactor, breakdown.ToolBytes)
+			breakdown.MCPServerBytes = redactCounts(s.redactor, breakdown.MCPServerBytes)
+			breakdown.SystemBlockBytes = redactCounts(s.redactor, breakdown.SystemBlockBytes)
+			breakdown.SkillNames = copyEdit(breakdown.SkillNames, func(name *string) { redactStrings(s.redactor, name) })
+			if b, err := json.Marshal(breakdown); err == nil {
 				breakdownJSON = string(b)
 			}
 		}
@@ -2844,7 +2816,7 @@ func (s *DB) BatchIndexRequests(ctx context.Context, requests []cass.APIRequest)
 			return fmt.Errorf("insert request %s: %w", r.ID, err)
 		}
 	}
-	if err := upsertRequestMappings(ctx, tx, requests); err != nil {
+	if err := s.upsertRequestMappings(ctx, tx, requests); err != nil {
 		return fmt.Errorf("map artifact requests: %w", err)
 	}
 
@@ -2960,6 +2932,7 @@ func (s *DB) QueryRequestsFiltered(ctx context.Context, f cass.APIRequestFilter)
 		); err != nil {
 			return nil, fmt.Errorf("scan request: %w", err)
 		}
+		r.SourceFile = sourceFilename(r.SourceFile)
 		if breakdownJSON != "" && breakdownJSON != "{}" {
 			var bd cass.ContextBreakdown
 			if err := json.Unmarshal([]byte(breakdownJSON), &bd); err == nil {
@@ -3107,6 +3080,13 @@ func (s *DB) SaveTeamConfig(ctx context.Context, tc TeamConfig) error {
 	}
 	defer tx.Rollback()
 
+	oldName := tc.Name
+	redactStrings(s.redactor, &tc.Name, &tc.Description)
+	if tc.Name != oldName {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM team_configs WHERE name = ?", oldName); err != nil {
+			return fmt.Errorf("remove old team name: %w", err)
+		}
+	}
 	members := tc.Members
 	if tc.MembersJSON == "" {
 		tc.MembersJSON = "[]"
@@ -3116,6 +3096,7 @@ func (s *DB) SaveTeamConfig(ctx context.Context, tc TeamConfig) error {
 			}
 		}
 	}
+	tc.MembersJSON = redactJSONText(s.redactor, tc.MembersJSON)
 	if len(members) == 0 && tc.MembersJSON != "" && tc.MembersJSON != "[]" {
 		_ = json.Unmarshal([]byte(tc.MembersJSON), &members)
 	}
@@ -3131,7 +3112,7 @@ func (s *DB) SaveTeamConfig(ctx context.Context, tc TeamConfig) error {
 		return fmt.Errorf("save team config %s: %w", tc.Name, err)
 	}
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM team_members WHERE team_name = ?`, tc.Name); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM team_members WHERE team_name IN (?, ?)`, tc.Name, oldName); err != nil {
 		return fmt.Errorf("clear team members %s: %w", tc.Name, err)
 	}
 	stmt, err := tx.PrepareContext(ctx, `
@@ -3148,6 +3129,9 @@ func (s *DB) SaveTeamConfig(ctx context.Context, tc TeamConfig) error {
 
 	now := time.Now().Unix()
 	for i, m := range members {
+		redactStrings(s.redactor, &m.TeamName, &m.Name, &m.AgentType, &m.Model, &m.Color,
+			&m.Prompt, &m.BackendType, &m.CWD)
+		m.SubscriptionsJSON = redactJSONText(s.redactor, m.SubscriptionsJSON)
 		if m.TeamName == "" {
 			m.TeamName = tc.Name
 		}
@@ -3221,6 +3205,7 @@ func (s *DB) TeamMembers(ctx context.Context, teamName string) ([]TeamMember, er
 			return nil, fmt.Errorf("scan team member: %w", err)
 		}
 		m.IsActive = active != 0
+		m.CWD = expandIndexPath(m.CWD)
 		out = append(out, m)
 	}
 	return out, rows.Err()
