@@ -48,11 +48,11 @@ func FoldScriptErrors(entries []ccmodel.Entry) []ccmodel.Entry {
 		toolUseID string
 	}
 	byUUID := make(map[string]int)
-	isREPL := make(map[string]bool)              // REPL tool-use IDs
-	dispatched := make(map[dispatchKey]string)   // (session, eval) → REPL tool-use ID
+	isREPL := make(map[string]bool)            // REPL tool-use IDs
+	dispatched := make(map[dispatchKey]string) // (session, eval) → REPL tool-use ID
 	var candidates []dispatchCandidate
-	errs := make(map[string][]string)            // REPL tool-use ID → error texts
-	folded := make(map[string]bool)              // script-error IDs attributed in errs
+	errs := make(map[string][]string) // REPL tool-use ID → error texts
+	folded := make(map[string]bool)   // script-error IDs attributed in errs
 	// Readers order entries by time, which can put an error record
 	// before the entry it descends from, so index everything first.
 	for i, e := range entries {
