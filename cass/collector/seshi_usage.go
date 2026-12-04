@@ -2,58 +2,48 @@ package collector
 
 import (
 	"github.com/tmc/cc/cass"
+	"github.com/tmc/cc/ccstore"
 	"github.com/tmc/cc/ccusage"
 )
 
-type seshiLLMCall struct {
-	ID        string
-	Model     string
-	RequestID string `json:"request_id"`
-	StartedAt string `json:"started_at"`
-	EndedAt   string `json:"ended_at"`
-	Usage     struct {
-		Input       *int `json:"input_tokens"`
-		Output      *int `json:"output_tokens"`
-		CacheRead   int  `json:"cache_read_input_tokens"`
-		CacheCreate int  `json:"cache_creation_input_tokens"`
-	}
-}
-
 // Seshi preserves each adapter's token convention. Claude Code reports
 // cache tokens separately. Codex includes them in its prompt count.
-func addSeshiUsage(s *cass.Session, format string, calls []seshiLLMCall) {
+func addSeshiUsage(s *cass.Session, format string, calls []ccstore.LLMCall) {
 	if format != "claude-code" && format != "codex" {
 		return
 	}
 	for _, call := range calls {
 		u := call.Usage
-		if call.ID == "" || u.Input == nil || u.Output == nil {
+		if call.ID == "" || u == nil || u.InputTokens == nil || u.OutputTokens == nil {
 			continue
 		}
-		input := *u.Input
-		if input < 0 || *u.Output < 0 || u.CacheRead < 0 || u.CacheCreate < 0 {
+		input := *u.InputTokens
+		cacheRead := seshiValue(u.CacheReadInputTokens)
+		cacheCreate := seshiValue(u.CacheCreationInputTokens)
+		if input < 0 || *u.OutputTokens < 0 || cacheRead < 0 || cacheCreate < 0 {
 			continue
 		}
 		if format == "codex" {
-			input -= u.CacheRead
-			if input < u.CacheCreate {
+			input -= cacheRead
+			if input < cacheCreate {
 				continue
 			}
-			input -= u.CacheCreate
+			input -= cacheCreate
 		}
-		t := seshiTime(call.StartedAt)
+		t := seshiTime(seshiValue(call.StartedAt))
 		if t.IsZero() {
-			t = seshiTime(call.EndedAt)
+			t = seshiTime(seshiValue(call.EndedAt))
 		}
+		model := seshiValue(call.Model)
 		s.Usage = append(s.Usage, cass.UsageEvent{Record: ccusage.Record{
-			SessionID: s.ID, Agent: s.Agent, RequestID: call.RequestID,
-			Model: call.Model, Vendor: ccusage.Vendor(call.Model),
+			SessionID: s.ID, Agent: s.Agent, RequestID: seshiValue(call.RequestID),
+			Model: model, Vendor: ccusage.Vendor(model),
 			Time: t.UTC(), CWD: s.Workspace,
-			Input: input, Output: *u.Output, CacheRead: u.CacheRead, CacheCreate: u.CacheCreate,
+			Input: input, Output: *u.OutputTokens, CacheRead: cacheRead, CacheCreate: cacheCreate,
 		}})
 		s.Stats.InputTokens += input
-		s.Stats.OutputTokensSnapshot += *u.Output
-		s.Stats.CacheReads += u.CacheRead
-		s.Stats.CacheCreationInputTokens += u.CacheCreate
+		s.Stats.OutputTokensSnapshot += *u.OutputTokens
+		s.Stats.CacheReads += cacheRead
+		s.Stats.CacheCreationInputTokens += cacheCreate
 	}
 }

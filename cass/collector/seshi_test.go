@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -264,6 +265,41 @@ func TestSeshiScan(t *testing.T) {
 	}
 	if s.Stats.Turns != 1 || s.Stats.ToolCalls != 1 || s.Stats.ToolBreakdown["Lookup"] != 1 || s.Stats.DurationSecs != 11 {
 		t.Errorf("unexpected stats %+v", s.Stats)
+	}
+}
+
+func TestSeshiNativeID(t *testing.T) {
+	for _, tt := range []struct {
+		name, nativeID, want string
+	}{
+		{"session ID", "", "garden-notes"},
+		{"source agent ID", "original-garden", "original-garden"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := materializeSeshiStore(t)
+			if tt.nativeID != "" {
+				file := filepath.Join(root, seshiFixtureDir, "metadata.json")
+				var p map[string]json.RawMessage
+				if err := json.Unmarshal(readSeshiFile(t, file), &p); err != nil {
+					t.Fatal(err)
+				}
+				p["native_session_id"], _ = json.Marshal(tt.nativeID)
+				b, err := json.Marshal(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := scanSeshi(t, root, cass.ScanConfig{})
+			if len(got) != 1 {
+				t.Fatalf("got %d sessions, want 1", len(got))
+			}
+			if got[0].NativeID != tt.want || got[0].ID != seshiFixtureID {
+				t.Errorf("got native %q, archive %q; want %q, %q", got[0].NativeID, got[0].ID, tt.want, seshiFixtureID)
+			}
+		})
 	}
 }
 

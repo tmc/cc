@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/tmc/cc/cass"
+	"github.com/tmc/cc/ccstore"
 	"github.com/tmc/cc/ccusage"
 )
 
@@ -28,12 +29,14 @@ func TestSeshiUsage(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			// A span adapter can name any harness as its source.
-			tr := seshiTrace{Source: "claude-code", Format: tt.format}
+			tr := ccstore.Trace{Source: "claude-code", Format: tt.format}
 			if err := json.Unmarshal([]byte(`{"llm_calls":[`+tt.call+`]}`), &tr); err != nil {
 				t.Fatal(err)
 			}
 			s := cass.Session{ID: "archive", Agent: "seshi", Workspace: "/work", Metadata: map[string]any{}}
-			tr.appendTo(&s)
+			if !appendSeshiTrace(&s, &tr) {
+				t.Fatal("invalid trace metadata")
+			}
 			if len(s.Usage) != tt.wantRows {
 				t.Fatalf("got %d usage rows, want %d", len(s.Usage), tt.wantRows)
 			}

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +13,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -22,12 +20,12 @@ import (
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/cass"
 	"github.com/tmc/cc/ccredact"
+	"github.com/tmc/cc/ccstore"
 	"github.com/tmc/cc/internal/indexredact"
 )
 
 // Seshi collects sessions from a local seshi store.
-// Its layout and normalized event format are specified at
-// https://github.com/dosu-ai/seshi/blob/main/spec/layout.md.
+// Its layout and normalized event types are provided by [ccstore].
 type Seshi struct {
 	// Root is the store directory or its file:// URL.
 	// An empty Root uses SESHI_STORE__URL when it names a local store.
@@ -121,10 +119,7 @@ func isSeshiStore(root *os.Root) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	var marker struct {
-		Schema      string
-		TraceSchema string `json:"trace_schema"`
-	}
+	var marker ccstore.Marker
 	if err := json.Unmarshal(b, &marker); err != nil {
 		return false, fmt.Errorf("read %s/seshi.json: %w", root.Name(), err)
 	}
@@ -162,8 +157,6 @@ func (c *Seshi) Scan(ctx context.Context, cfg cass.ScanConfig, out chan<- cass.S
 	return nil
 }
 
-var seshiHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
 func scanSeshiStore(ctx context.Context, root *os.Root, cfg cass.ScanConfig, out chan<- cass.Session) error {
 	owners, err := fs.ReadDir(root.FS(), "owners")
 	if errors.Is(err, fs.ErrNotExist) {
@@ -191,36 +184,19 @@ func scanSeshiStore(ctx context.Context, root *os.Root, cfg cass.ScanConfig, out
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if !archive.IsDir() || !seshiHash.MatchString(archive.Name()) {
+			if !archive.IsDir() {
 				continue
 			}
-			name := path.Join(dir, archive.Name(), "metadata.json")
+			name, err := ccstore.MetadataKey(owner.Name(), archive.Name())
+			if err != nil {
+				continue
+			}
 			if err := scanSeshiPointer(ctx, root, name, owner.Name(), archive.Name(), cfg, out); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
-}
-
-type seshiPointer struct {
-	Schema    string
-	Status    string
-	Owner     string
-	ArchiveID string `json:"archive_id"`
-	SessionID string `json:"session_id"`
-	Format    string
-	Agent     string // Before seshi 0.16, format was called agent.
-	Project   string
-	Branch    string
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
-	ActiveAt  string `json:"active_at"`
-	Head      string
-	Traces    []struct {
-		Hash         string `json:"content_hash"`
-		Continuation *struct{}
-	}
 }
 
 func scanSeshiPointer(ctx context.Context, root *os.Root, name, owner, archive string, cfg cass.ScanConfig, out chan<- cass.Session) error {
@@ -234,12 +210,15 @@ func scanSeshiPointer(ctx context.Context, root *os.Root, name, owner, archive s
 	if err != nil {
 		return nil
 	}
-	var p seshiPointer
+	var p struct {
+		ccstore.Metadata
+		Agent string // Before seshi 0.16, format was called agent.
+	}
 	if json.Unmarshal(data, &p) != nil || p.Schema != "seshi/metadata/1" {
 		return nil
 	}
 	p.Format = cmp.Or(p.Format, p.Agent)
-	id := fmt.Sprintf("%x", sha256.Sum256([]byte(owner+"\n"+p.Format+"\n"+p.SessionID)))
+	id := ccstore.ArchiveID(owner, p.Format, p.SessionID)
 	if p.Owner != owner || p.ArchiveID != archive || id != archive || p.Format == "" {
 		return nil
 	}
@@ -258,7 +237,7 @@ func scanSeshiPointer(ctx context.Context, root *os.Root, name, owner, archive s
 		if ref.Continuation == nil {
 			start = i
 		}
-		if ref.Hash == p.Head {
+		if ref.ContentHash == p.Head {
 			end = i + 1
 			break
 		}
@@ -267,7 +246,8 @@ func scanSeshiPointer(ctx context.Context, root *os.Root, name, owner, archive s
 		return nil
 	}
 	s := cass.Session{
-		ID: archive, Agent: "seshi", SourcePath: sourcePath, Branch: p.Branch,
+		ID: archive, NativeID: cmp.Or(seshiValue(p.NativeSessionID), p.SessionID),
+		Agent: "seshi", SourcePath: sourcePath, Branch: seshiValue(p.Branch),
 		Metadata: map[string]any{"owner": owner, "session_id": p.SessionID, "format": p.Format},
 	}
 	tools, err := indexredact.NewTranscript()
@@ -278,20 +258,24 @@ func scanSeshiPointer(ctx context.Context, root *os.Root, name, owner, archive s
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !seshiHash.MatchString(ref.Hash) {
+		traceKey, err := ccstore.TraceKey(owner, archive, ref.ContentHash)
+		if err != nil {
 			return nil
 		}
-		trace, err := readSeshiTrace(root, path.Dir(name), ref.Hash)
-		if err != nil || cmp.Or(trace.Format, trace.Agent) != p.Format {
+		trace, err := readSeshiTrace(root, traceKey, ref.ContentHash)
+		if err != nil || trace.Format != p.Format {
 			return nil
 		}
-		if err := trace.redactTools(tools); err != nil {
+		if err := redactSeshiTools(trace, tools); err != nil {
 			return err
 		}
-		trace.appendTo(&s)
+		if !appendSeshiTrace(&s, trace) {
+			return nil
+		}
 	}
 	s.Title = cmp.Or(s.Title, p.SessionID, archive)
-	s.Workspace = cmp.Or(s.Workspace, p.Project)
+	project := seshiValue(p.Project)
+	s.Workspace = cmp.Or(s.Workspace, project)
 	if s.StartedAt.IsZero() {
 		s.StartedAt = seshiTime(p.CreatedAt)
 	}
@@ -301,7 +285,7 @@ func scanSeshiPointer(ctx context.Context, root *os.Root, name, owner, archive s
 	if !s.StartedAt.IsZero() && s.EndedAt.After(s.StartedAt) {
 		s.Stats.DurationSecs = int(s.EndedAt.Sub(s.StartedAt).Seconds())
 	}
-	if cfg.Project != "" && !matchProject(s, cfg.Project) && !strings.Contains(strings.ToLower(p.Project), strings.ToLower(cfg.Project)) {
+	if cfg.Project != "" && !matchProject(s, cfg.Project) && !strings.Contains(strings.ToLower(project), strings.ToLower(cfg.Project)) {
 		return nil
 	}
 	select {
@@ -312,33 +296,8 @@ func scanSeshiPointer(ctx context.Context, root *os.Root, name, owner, archive s
 	}
 }
 
-type seshiTrace struct {
-	Schema   string
-	Hash     string `json:"content_hash"`
-	Source   string
-	Format   string
-	Agent    string
-	Branch   string
-	Started  string `json:"started_at"`
-	Ended    string `json:"ended_at"`
-	Metadata struct {
-		CWD       string
-		GitBranch string `json:"git_branch"`
-		Model     string
-	}
-	Events []struct {
-		Index      int
-		Role       string
-		Text       string
-		Timestamp  string
-		ToolName   string `json:"tool_name"`
-		ToolCallID string `json:"tool_call_id"`
-	}
-	Calls []seshiLLMCall `json:"llm_calls"`
-}
-
-func readSeshiTrace(root *os.Root, dir, hash string) (*seshiTrace, error) {
-	f, err := root.Open(path.Join(dir, "trace."+hash+".json.gz"))
+func readSeshiTrace(root *os.Root, name, hash string) (*ccstore.Trace, error) {
+	f, err := root.Open(name)
 	if err != nil {
 		return nil, err
 	}
@@ -348,7 +307,10 @@ func readSeshiTrace(root *os.Root, dir, hash string) (*seshiTrace, error) {
 		return nil, err
 	}
 	defer z.Close()
-	var tr seshiTrace
+	var tr struct {
+		ccstore.Trace
+		Agent string // Before seshi 0.16, format was called agent.
+	}
 	dec := json.NewDecoder(z)
 	if err := dec.Decode(&tr); err != nil {
 		return nil, err
@@ -357,7 +319,7 @@ func readSeshiTrace(root *os.Root, dir, hash string) (*seshiTrace, error) {
 	if _, err := dec.Token(); err != io.EOF {
 		return nil, errors.New("invalid end of seshi trace")
 	}
-	if tr.Schema != "seshi/trace/1" || tr.Hash != hash || tr.Source == "" || tr.Events == nil {
+	if tr.Schema != "seshi/trace/1" || tr.ContentHash != hash || tr.Source == "" || tr.Events == nil {
 		return nil, errors.New("invalid seshi trace")
 	}
 	for i, event := range tr.Events {
@@ -370,7 +332,8 @@ func readSeshiTrace(root *os.Root, dir, hash string) (*seshiTrace, error) {
 			return nil, fmt.Errorf("seshi event %d has unknown role %q", i, event.Role)
 		}
 	}
-	return &tr, nil
+	tr.Format = cmp.Or(tr.Format, tr.Agent)
+	return &tr.Trace, nil
 }
 
 func seshiTime(value string) time.Time {
@@ -380,7 +343,7 @@ func seshiTime(value string) time.Time {
 
 // Redact tool calls while their arguments and result IDs are still available.
 // The caller shares the transcript across a session's continuations.
-func (tr *seshiTrace) redactTools(tools *ccredact.Transcript) error {
+func redactSeshiTools(tr *ccstore.Trace, tools *ccredact.Transcript) error {
 	if tools == nil {
 		return nil
 	}
@@ -388,11 +351,11 @@ func (tr *seshiTrace) redactTools(tools *ccredact.Transcript) error {
 		e := &tr.Events[i]
 		switch e.Role {
 		case "tool_call":
-			input := strings.TrimSpace(strings.TrimPrefix(e.Text, e.ToolName))
+			input := strings.TrimSpace(strings.TrimPrefix(e.Text, seshiValue(e.ToolName)))
 			if !json.Valid([]byte(input)) {
 				input = ""
 			}
-			block, err := indexToolBlock(tools, cc.ContentBlock{Type: "tool_use", ID: e.ToolCallID, Name: e.ToolName, Input: json.RawMessage(input)})
+			block, err := indexToolBlock(tools, cc.ContentBlock{Type: "tool_use", ID: seshiValue(e.ToolCallID), Name: seshiValue(e.ToolName), Input: json.RawMessage(input)})
 			if err != nil {
 				return err
 			}
@@ -400,7 +363,7 @@ func (tr *seshiTrace) redactTools(tools *ccredact.Transcript) error {
 				e.Text = block.Name + " " + string(block.Input)
 			}
 		case "tool_result":
-			block, err := indexToolBlock(tools, cc.ContentBlock{Type: "tool_result", ToolUseID: e.ToolCallID, Content: e.Text})
+			block, err := indexToolBlock(tools, cc.ContentBlock{Type: "tool_result", ToolUseID: seshiValue(e.ToolCallID), Content: e.Text})
 			if err != nil {
 				return err
 			}
@@ -410,19 +373,23 @@ func (tr *seshiTrace) redactTools(tools *ccredact.Transcript) error {
 	return nil
 }
 
-func (tr *seshiTrace) appendTo(s *cass.Session) {
-	if tr.Metadata.CWD != "" {
-		s.Workspace = tr.Metadata.CWD
+func appendSeshiTrace(s *cass.Session, tr *ccstore.Trace) bool {
+	var cwd, branch, model string
+	for key, dst := range map[string]*string{"cwd": &cwd, "git_branch": &branch, "model": &model} {
+		if raw := tr.Metadata[key]; raw != nil && json.Unmarshal(raw, dst) != nil {
+			return false
+		}
 	}
-	s.Branch = cmp.Or(s.Branch, tr.Branch, tr.Metadata.GitBranch)
+	s.Workspace = cmp.Or(cwd, s.Workspace)
+	s.Branch = cmp.Or(s.Branch, seshiValue(tr.Branch), branch)
 	s.Metadata["source"] = tr.Source
-	if tr.Metadata.Model != "" {
-		s.Metadata["model"] = tr.Metadata.Model
+	if model != "" {
+		s.Metadata["model"] = model
 	}
-	if t := seshiTime(tr.Started); !t.IsZero() && (s.StartedAt.IsZero() || t.Before(s.StartedAt)) {
+	if t := seshiTime(seshiValue(tr.StartedAt)); !t.IsZero() && (s.StartedAt.IsZero() || t.Before(s.StartedAt)) {
 		s.StartedAt = t
 	}
-	if t := seshiTime(tr.Ended); t.After(s.EndedAt) {
+	if t := seshiTime(seshiValue(tr.EndedAt)); t.After(s.EndedAt) {
 		s.EndedAt = t
 	}
 	for _, e := range tr.Events {
@@ -437,14 +404,23 @@ func (tr *seshiTrace) appendTo(s *cass.Session) {
 			if s.Stats.ToolBreakdown == nil {
 				s.Stats.ToolBreakdown = make(map[string]int)
 			}
-			if e.ToolName != "" {
-				s.Stats.ToolBreakdown[e.ToolName]++
+			if name := seshiValue(e.ToolName); name != "" {
+				s.Stats.ToolBreakdown[name]++
 			}
 		}
 		s.Messages = append(s.Messages, cass.Message{
-			ID: tr.Hash + ":" + strconv.Itoa(e.Index), Role: e.Role,
-			Content: e.Text, CreatedAt: seshiTime(e.Timestamp),
+			ID: tr.ContentHash + ":" + strconv.Itoa(e.Index), Role: e.Role,
+			Content: e.Text, CreatedAt: seshiTime(seshiValue(e.Timestamp)),
 		})
 	}
-	addSeshiUsage(s, cmp.Or(tr.Format, tr.Agent), tr.Calls)
+	addSeshiUsage(s, tr.Format, tr.LLMCalls)
+	return true
+}
+
+func seshiValue[T any](p *T) T {
+	if p == nil {
+		var zero T
+		return zero
+	}
+	return *p
 }

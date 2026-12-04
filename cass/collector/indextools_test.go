@@ -2,12 +2,14 @@ package collector
 
 import (
 	"encoding/json"
-	"github.com/tmc/cc/internal/indexredact"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tmc/cc/ccstore"
+	"github.com/tmc/cc/internal/indexredact"
 )
 
 func TestIndexNativeToolResults(t *testing.T) {
@@ -37,17 +39,17 @@ func TestIndexNativeToolResults(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var head, continuation seshiTrace
+		var head, continuation ccstore.Trace
 		if err := json.Unmarshal([]byte(`{"events":[{"role":"tool_call","tool_name":"Read","tool_call_id":"s","text":"Read {\"path\":\".env\"}"}]}`), &head); err != nil {
 			t.Fatal(err)
 		}
 		if err := json.Unmarshal([]byte(`{"events":[{"role":"tool_result","tool_call_id":"s","text":"`+secret+`"},{"role":"tool_result","tool_call_id":"p","text":"`+keep+`"}]}`), &continuation); err != nil {
 			t.Fatal(err)
 		}
-		if err := head.redactTools(tools); err != nil {
+		if err := redactSeshiTools(&head, tools); err != nil {
 			t.Fatal(err)
 		}
-		if err := continuation.redactTools(tools); err != nil {
+		if err := redactSeshiTools(&continuation, tools); err != nil {
 			t.Fatal(err)
 		}
 		if continuation.Events[0].Text != "[redacted:withheld]" || continuation.Events[1].Text != keep {
