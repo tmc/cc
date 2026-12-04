@@ -1,0 +1,2 @@
+{"session_id":"synthetic-a","tool_use_id":"a","signals":["failed","recovery"]}
+{"session_id":"synthetic-a","tool_use_id":"b","signals":["ok","retry"]}
