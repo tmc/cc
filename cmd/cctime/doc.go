@@ -1,7 +1,7 @@
 // Command cctime shows a timeline of events in a coding-agent session.
 //
 // It prints a chronological view of user messages, assistant actions,
-// tool uses, and errors with timestamps and inter-event gaps.
+// tool uses, and compactions with timestamps and inter-event gaps.
 //
 // # Usage
 //
