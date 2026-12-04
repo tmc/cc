@@ -52,6 +52,7 @@ func run() error {
 		fmt.Fprintln(os.Stderr, "  show       read a range of numbered session entries")
 		fmt.Fprintln(os.Stderr, "  resume     search and resume a session interactively")
 		fmt.Fprintln(os.Stderr, "  goals      list goal-mode objectives")
+		fmt.Fprintln(os.Stderr, "  friction   report tool outcomes and session friction rates")
 		fmt.Fprintln(os.Stderr, "  skills     look up which sessions used a skill")
 		fmt.Fprintln(os.Stderr, "  links      show inter-session communication graph")
 		fmt.Fprintln(os.Stderr, "  map        show iTerm2 <-> Claude session ID mappings")
@@ -106,6 +107,8 @@ func run() error {
 		return runResume(ctx, svc, args[1:])
 	case "goals":
 		return runGoals(ctx, svc, args[1:], *jsonOutput)
+	case "friction":
+		return runFriction(ctx, svc, args[1:], *jsonOutput, os.Stdout)
 	case "skills":
 		return runSkills(ctx, svc, args[1:], *jsonOutput)
 	case "links":
@@ -288,7 +291,23 @@ func runIndex(ctx context.Context, svc *service.Service, args []string, jsonOut 
 	artifactDirs := fs.Bool("artifact-dirs", true, "scan ~/.it2/sessions/*/proxy-traffic.*.jsonl (default on)")
 	noArtifactDirs := fs.Bool("no-artifact-dirs", false, "disable artifact dir scanning")
 	skills := fs.Bool("skills", false, "re-extract skill use from every session file, rewriting only skill rows")
+	friction := fs.Bool("friction", false, "refresh friction metrics for indexed sessions")
 	fs.Parse(args)
+
+	if *friction {
+		if *skills || *force || *harDir != "" || *apiRequestDir != "" || *sessionDir != "" {
+			return fmt.Errorf("-friction cannot be combined with another indexing mode")
+		}
+		n, err := svc.RefreshFriction(ctx, fs.Args()...)
+		if err != nil {
+			return fmt.Errorf("refresh friction (%d sessions updated): %w", n, err)
+		}
+		if jsonOut {
+			return json.NewEncoder(os.Stdout).Encode(map[string]int{"friction_sessions": n})
+		}
+		fmt.Printf("refreshed friction for %d sessions\n", n)
+		return nil
+	}
 
 	if *skills {
 		n, err := svc.RefreshSkills(ctx)

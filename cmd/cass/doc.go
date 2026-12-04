@@ -16,6 +16,7 @@
 //	show       Read a range of numbered session entries.
 //	resume     Search and resume a session interactively.
 //	goals      List goal-mode objectives.
+//	friction   Report tool outcomes and session friction rates.
 //	skills     Look up which sessions used a skill.
 //	links      Show inter-session communication graph.
 //	map        Show iTerm2 <-> Claude session ID mappings.
@@ -113,6 +114,34 @@
 // Rows appear only for sessions indexed since the usage table was added;
 // cass has no backfill, so run cass index --force once and the command
 // warns while the index predates the table.
+//
+// # Friction
+//
+// Friction rows show detector counts for each harness and sidechain status.
+// By default cass reports each session separately. Use -by tool, harness,
+// repo, or day to group sessions together. Day boundaries are UTC.
+//
+//	cass friction -by tool
+//	cass friction -by session -format ndjson
+//	cass friction -validate /path/to/labels.jsonl
+//	cass index -friction
+//
+// Each row gives its numerator, denominator, and rate per 100. A zero
+// denominator leaves the rate undefined. Outcome rates divide by tool calls,
+// retries and recoveries by failed calls, interrupts and heuristic user
+// corrections by user turns, and compactions and API errors by model
+// requests. The tool view reports signals attributable to a tool call.
+// The breakdown field counts the recorded causes within a signal.
+// Correction detection is experimental. Validation reports precision and
+// recall per harness and signal using independent hand labels.
+//
+// Friction data is collected during ordinary indexing. To fill in sessions
+// indexed with an older cass or apply a revised detector, run cass index
+// -friction. For a source indexed under a relative path, run the refresh
+// from the directory used to index it. Reports cover sessions with an
+// indexed friction measurement.
+// The -format json and -format ndjson flags both write one JSON
+// object per line.
 //
 // # Skills
 //
