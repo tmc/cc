@@ -1,0 +1,81 @@
+env HOME=$WORK/home CLAUDE_HOME=$WORK/global GEMINI_HOME=$WORK/gemini
+env GIT_CONFIG_NOSYSTEM=1
+exec git init -q repo
+cd repo/nested
+
+# Reads always merge global, project and local, even with a write-scope flag.
+exec $CCCONFIG -list
+cmp stdout $WORK/list
+cmp stderr $WORK/empty
+exec $CCCONFIG -project -show-origin -l
+cmpenv stdout $WORK/origins
+exec $CCCONFIG -show-origin capture.value
+cmp stdout $WORK/local-origin
+exec $CCCONFIG -file $WORK/extra capture.value
+cmp stdout $WORK/local-value
+
+# Removing each override reveals the next lower scope.
+exec $CCCONFIG -local -unset capture.value
+cmp stdout $WORK/empty
+cmp stderr $WORK/empty
+cmp .claude/config $WORK/local-after-unset
+exec $CCCONFIG -show-origin capture.value
+cmpenv stdout $WORK/project-origin
+exec $CCCONFIG -project -unset capture.value
+exec $CCCONFIG -show-origin capture.value
+cmpenv stdout $WORK/global-origin
+exec $CCCONFIG -unset capture.value
+! exec $CCCONFIG capture.value
+cmp stdout $WORK/empty
+cmp stderr $WORK/missing
+
+# -file selects a write destination. Values and keys are written in stable order.
+exec $CCCONFIG -file $WORK/extra top first
+exec $CCCONFIG -file $WORK/extra section.two second word
+exec $CCCONFIG -file $WORK/extra section.one one
+exec $CCCONFIG -file $WORK/extra -unset top
+cmp $WORK/extra $WORK/extra-output
+
+-- global/config --
+[capture]
+value = global
+a = global only
+-- repo/.claude/config --
+[capture]
+value = project
+b = project only
+-- repo/nested/.claude/config --
+; ignored comment
+[capture]
+value = 'local'
+c = "local only"
+-- list --
+capture.a=global only
+capture.b=project only
+capture.c=local only
+capture.value=local
+-- origins --
+$WORK/global/config	capture.a=global only
+$WORK/repo/.claude/config	capture.b=project only
+.claude/config	capture.c=local only
+.claude/config	capture.value=local
+-- local-origin --
+.claude/config	local
+-- local-value --
+local
+-- local-after-unset --
+[capture]
+c = "local only"
+
+-- project-origin --
+$WORK/repo/.claude/config	project
+-- global-origin --
+$WORK/global/config	global
+-- missing --
+ccconfig: key not found: capture.value
+-- extra-output --
+[section]
+one = one
+two = "second word"
+
+-- empty --

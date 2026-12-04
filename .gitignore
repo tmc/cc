@@ -2,6 +2,7 @@
 /ccfmt
 /cccat
 /ccconfig
+!/ccconfig/
 /ccfiles
 /ccloc
 /ccmemory
@@ -27,9 +28,7 @@
 /ccteam
 /cctime
 /cctool
-# cass, cchooks, and ccdistill are packages as well as commands, and a
-# .gitignore pattern cannot tell a stray binary from the directory it shadows;
-# their build outputs show up as untracked instead.
+# Root binaries for cass, cchooks, and ccdistill show up as untracked.
 
 # Build output tree
 /bin/

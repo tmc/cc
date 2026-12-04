@@ -1,0 +1,27 @@
+env HOME=$WORK/home GEMINI_HOME=$WORK/global CLAUDE_HOME=$WORK/unused
+env GIT_CONFIG_NOSYSTEM=1
+exec git init -q repo
+mkdir repo/nested
+cd repo/nested
+exec $CCCONFIG -gemini key global
+exec $CCCONFIG -gemini -project key project
+exec $CCCONFIG -gemini -local key local
+exec $CCCONFIG -gemini -show-origin -list
+cmp stdout $WORK/local
+exec $CCCONFIG -gemini -local -unset key
+exec $CCCONFIG -gemini -show-origin -list
+cmpenv stdout $WORK/project
+exec $CCCONFIG -gemini -project -unset key
+exec $CCCONFIG -gemini -show-origin -list
+cmpenv stdout $WORK/global-output
+cd $WORK
+! exec $CCCONFIG -gemini -project key value
+cmp stderr $WORK/not-repo
+-- local --
+.gemini/config	key=local
+-- project --
+$WORK/repo/.gemini/config	key=project
+-- global-output --
+$WORK/global/config	key=global
+-- not-repo --
+ccconfig: not in a git repository
