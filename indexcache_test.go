@@ -276,3 +276,26 @@ func TestForgetPendingCacheWrite(t *testing.T) {
 		t.Fatalf("cache after flushing concurrent writer = %s, %v", b, err)
 	}
 }
+
+func TestCachePolicyChangesBeforeFlush(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", home)
+	t.Setenv("CC_INDEX_REDACT", "false")
+	var writer entryCache
+	source := filepath.Join(home, "session.jsonl")
+	writer.putSummary(source, "stamp", SessionSummary{FirstPrompt: "Bearer pendingsecret"})
+	t.Setenv("CC_INDEX_REDACT", "true")
+	writer.flush()
+	path, err := cacheFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "pendingsecret") {
+		t.Error("flushing an old snapshot wrote the opt-out secret")
+	}
+}

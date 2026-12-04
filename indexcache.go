@@ -282,7 +282,11 @@ func (c *entryCache) read(mode string) error {
 func (c *entryCache) flush() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.dirty {
+	if !c.dirty {
+		return
+	}
+	// A change of policy discards pending records from the previous mode.
+	if c.load() && c.dirty {
 		_ = c.save() // a cache miss only costs a reparse
 	}
 }
