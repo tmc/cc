@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -18,7 +20,8 @@ import (
 
 // DB implements cass.Index using SQLite with FTS5.
 type DB struct {
-	db *sql.DB
+	db       *sql.DB
+	snapshot *indexSnapshot
 
 	dedupMu sync.Mutex
 	dedup   map[string]UsageDedup // duplicated requests removed, by harness
@@ -47,6 +50,7 @@ type config struct {
 	maxOpenConns int
 	busyTimeout  time.Duration
 	journalMode  string
+	readOnly     bool
 }
 
 // Option configures a Store opened by New.
@@ -67,6 +71,13 @@ func WithJournalMode(mode string) Option {
 	return func(c *config) { c.journalMode = mode }
 }
 
+// WithReadOnly opens a private snapshot of an existing index, including commits
+// in its WAL. It leaves the source and its journals untouched. Reopen the
+// index to see later commits. WithJournalMode has no effect on a snapshot.
+func WithReadOnly() Option {
+	return func(c *config) { c.readOnly = true }
+}
+
 // New opens or creates a SQLite store at the given path.
 func New(dbPath string, opts ...Option) (*DB, error) {
 	cfg := config{
@@ -76,6 +87,9 @@ func New(dbPath string, opts ...Option) (*DB, error) {
 	}
 	for _, opt := range opts {
 		opt(&cfg)
+	}
+	if cfg.readOnly {
+		return openReadOnly(dbPath, cfg)
 	}
 	if dbPath == ":memory:" {
 		cfg.maxOpenConns = 1
@@ -1457,10 +1471,14 @@ func agentFilterArgs(agent string) []any {
 	return []any{agent, agent + "-%"}
 }
 
-// Close checkpoints the WAL and releases the database connection.
+// Close releases the database connection and removes any private snapshot.
+// For a writable index it also checkpoints the WAL.
 // Without checkpointing, the WAL file grows unboundedly and can reach
 // several GB even when the main DB is small.
 func (s *DB) Close() error {
+	if s.snapshot != nil {
+		return errors.Join(s.db.Close(), os.RemoveAll(s.snapshot.dir))
+	}
 	s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
 	return s.db.Close()
 }

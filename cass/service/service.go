@@ -26,6 +26,7 @@ import (
 // Config configures the service.
 type Config struct {
 	DBPath     string // Path to the SQLite database. Defaults to ~/.cache/cass/index.db.
+	ReadOnly   bool   // Open an existing index without migrating or modifying it.
 	Collectors []cass.Collector
 	Logger     *slog.Logger
 
@@ -44,6 +45,7 @@ const defaultParseCacheBytes = 1500 << 20 // ~1.5 GiB
 // Service orchestrates collection, indexing, and search.
 type Service struct {
 	store      *store.DB
+	dbPath     string
 	collectors []cass.Collector
 	log        *slog.Logger
 	cache      *ParseCache
@@ -79,12 +81,14 @@ func New(cfg Config) (*Service, error) {
 		cfg.DBPath = filepath.Join(home, ".cache", "cass", "index.db")
 	}
 
-	// Ensure parent directory exists.
-	if err := os.MkdirAll(filepath.Dir(cfg.DBPath), 0o755); err != nil {
+	var opts []store.Option
+	if cfg.ReadOnly {
+		opts = append(opts, store.WithReadOnly())
+	} else if err := os.MkdirAll(filepath.Dir(cfg.DBPath), 0o755); err != nil {
 		return nil, fmt.Errorf("create db dir: %w", err)
 	}
 
-	st, err := store.New(cfg.DBPath)
+	st, err := store.New(cfg.DBPath, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -106,6 +110,7 @@ func New(cfg Config) (*Service, error) {
 
 	return &Service{
 		store:      st,
+		dbPath:     cfg.DBPath,
 		collectors: collectors,
 		log:        logger,
 		cache:      NewParseCache(cacheBytes),
@@ -337,6 +342,23 @@ func (s *Service) walk(ctx context.Context, since time.Time, extraPaths []string
 
 	wg.Wait()
 	return total, errors.Join(errs...)
+}
+
+// DBPath returns the configured path to the session index.
+func (s *Service) DBPath() string { return s.dbPath }
+
+// ReadOnlyIndexChanged reports whether a read-only service needs to reopen its
+// snapshot to see changes to the source index.
+func (s *Service) ReadOnlyIndexChanged() (bool, error) { return s.store.ReadOnlyIndexChanged() }
+
+// LastIndexed returns the start time of the last complete index scan.
+// It returns the zero time when the index has no usable scan timestamp.
+func (s *Service) LastIndexed(ctx context.Context) (time.Time, error) {
+	ts, err := s.store.Meta(ctx, "last_indexed_at")
+	if err != nil {
+		return time.Time{}, err
+	}
+	return scanSince(ts, time.Now()), nil
 }
 
 // Search queries the index.
