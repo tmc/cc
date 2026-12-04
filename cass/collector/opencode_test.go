@@ -104,6 +104,19 @@ func TestOpenCodeScan(t *testing.T) {
 		t.Fatalf("Scan returned %d sessions, want 1", len(got))
 	}
 	s := got[0]
+	checkFrictionRefresh(t, s)
+	var calls int
+	for _, e := range s.Friction {
+		if !e.IsSidechain || e.AgentID != s.ID {
+			t.Errorf("subagent event missing identity: %+v", e)
+		}
+		if e.Kind == "ok" && e.ToolUseID == "prt_tool" {
+			calls++
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("completed Read in %+v", s.Friction)
+	}
 	if s.ID != "ses_test" {
 		t.Errorf("ID = %q, want ses_test", s.ID)
 	}
@@ -140,6 +153,24 @@ func TestOpenCodeScan(t *testing.T) {
 	if s.Metadata["version"] != "0.0.0-dev-202601242139" {
 		t.Errorf("Metadata.version = %v", s.Metadata["version"])
 	}
+	// A broken part must keep the readable session searchable and leave
+	// friction unmeasured. A refresh reports the failure to its caller.
+	err := os.Symlink(filepath.Join(root, "missing"), filepath.Join(root, "part", "msg_assistant", "broken.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = make(chan cass.Session, 1)
+	if err := c.Scan(context.Background(), cass.ScanConfig{}, out); err != nil {
+		t.Fatal(err)
+	}
+	incomplete, ok := <-out
+	if !ok || incomplete.Friction != nil || incomplete.Stats.ToolCalls != s.Stats.ToolCalls {
+		t.Fatalf("broken part: found=%v, friction=%v, calls=%d", ok, incomplete.Friction, incomplete.Stats.ToolCalls)
+	}
+	if _, err := FrictionForSource(context.Background(), s.ID, s.Agent, s.SourcePath); err == nil {
+		t.Error("refresh accepted an unreadable part")
+	}
+
 }
 
 func TestOpenCodeScanSinceFilter(t *testing.T) {

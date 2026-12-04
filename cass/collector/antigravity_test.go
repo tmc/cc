@@ -73,6 +73,7 @@ func TestAntigravityScanBrainArtifacts(t *testing.T) {
 		t.Fatalf("Scan returned %d sessions, want 1", len(got))
 	}
 	s := got[0]
+	checkFrictionRefresh(t, s)
 	if s.ID != "ag-session-1" {
 		t.Errorf("ID = %q, want ag-session-1", s.ID)
 	}

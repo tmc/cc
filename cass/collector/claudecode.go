@@ -114,54 +114,11 @@ func (c *ClaudeCode) scanDir(ctx context.Context, root string, config cass.ScanC
 }
 
 func (c *ClaudeCode) parseSession(ctx context.Context, config cass.ScanConfig, path string) (cass.Session, error) {
-	parentEntries, err := readSessionFile(ctx, config, path)
+	tr, err := readTranscript(ctx, config, c.Name(), path)
 	if err != nil {
 		return cass.Session{}, err
 	}
-	if len(parentEntries) == 0 {
-		return cass.Session{}, fmt.Errorf("empty session: %s", path)
-	}
-
-	// Merge subagent entries into a separate slice for content/FTS purposes.
-	// Subagent files live at:
-	//   <parent-dir>/<parent-uuid>/subagents/agent-<agentId>.jsonl
-	// They share the parent's sessionId, so their tokens accumulate correctly.
-	// Exclude acompact-* files (compaction subagents that duplicate history).
-	//
-	// We keep parentEntries separate so queue-operation pairing in
-	// extractSubagentRuns sees only the parent's events.
-	entries := parentEntries
-	subagentDir := filepath.Join(strings.TrimSuffix(path, ".jsonl"), "subagents")
-	if infos, err := os.ReadDir(subagentDir); err == nil {
-		for _, fi := range infos {
-			name := fi.Name()
-			if !strings.HasSuffix(name, ".jsonl") {
-				continue
-			}
-			if strings.HasPrefix(name, "agent-acompact") {
-				continue
-			}
-			sub, err := readSessionFile(ctx, config, filepath.Join(subagentDir, name))
-			if err == nil {
-				entries = append(entries, sub...)
-			}
-		}
-	}
-
-	// Fold workflow fan-out agent transcripts into the parent's content too, so
-	// a search matching only an agent's text surfaces this parent session. They
-	// nest a level deeper: subagents/workflows/<run_id>/agent-*.jsonl. Their
-	// per-agent metadata is captured separately by ExtractWorkflows.
-	wfAgents, _ := filepath.Glob(filepath.Join(subagentDir, "workflows", "*", "agent-*.jsonl"))
-	for _, wfPath := range wfAgents {
-		if strings.HasPrefix(filepath.Base(wfPath), "agent-acompact") {
-			continue
-		}
-		sub, err := readSessionFile(ctx, config, wfPath)
-		if err == nil {
-			entries = append(entries, sub...)
-		}
-	}
+	parentEntries, entries := tr.parent, tr.entries
 
 	sum := cc.Summarize(path, entries)
 	if sum.CWD != "" {
@@ -251,6 +208,7 @@ func (c *ClaudeCode) parseSession(ctx context.Context, config cass.ScanConfig, p
 		Skills:       skills,
 		Goals:        goals,
 		Stats:        stats,
+		Friction:     tr.friction,
 		Usage:        cass.UsageEvents(ccusage.FromEntries(c.Name(), entries)),
 		Metadata:     meta,
 		Workflows:    workflows,

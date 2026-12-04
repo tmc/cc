@@ -2,17 +2,14 @@ package collector
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/cass"
 	"github.com/tmc/cc/ccpaths"
 	"github.com/tmc/cc/ccusage"
-	"github.com/tmc/cc/internal/geminiread"
 )
 
 // GeminiCLI collects sessions from Gemini CLI session files.
@@ -145,13 +142,11 @@ func isGeminiSessionFile(path string) bool {
 }
 
 func (c *GeminiCLI) parseSession(ctx context.Context, config cass.ScanConfig, path string) (cass.Session, error) {
-	entries, workspace, err := c.readEntries(ctx, config, path)
+	tr, err := readTranscript(ctx, config, c.Name(), path)
 	if err != nil {
 		return cass.Session{}, err
 	}
-	if len(entries) == 0 {
-		return cass.Session{}, fmt.Errorf("empty session: %s", path)
-	}
+	entries, workspace := tr.entries, tr.workspace
 
 	sum := cc.Summarize(path, entries)
 
@@ -217,6 +212,7 @@ func (c *GeminiCLI) parseSession(ctx context.Context, config cass.ScanConfig, pa
 		EndedAt:    sum.LastTime,
 		Messages:   messages,
 		Stats:      stats,
+		Friction:   tr.friction,
 		Usage:      cass.UsageEvents(ccusage.FromEntries(c.Name(), entries)),
 		Skills:     ExtractSkills(entries, c.Name()),
 		Metadata:   meta,
@@ -224,50 +220,6 @@ func (c *GeminiCLI) parseSession(ctx context.Context, config cass.ScanConfig, pa
 		AgentName:  agentName,
 		IsTeamLead: isTeamLead,
 	}, nil
-}
-
-func (c *GeminiCLI) readEntries(ctx context.Context, config cass.ScanConfig, path string) ([]cc.Entry, string, error) {
-	if strings.HasSuffix(path, ".json") {
-		entries, err := geminiread.ReadFile(ctx, path)
-		if err != nil {
-			return nil, "", err
-		}
-		var workspace string
-		if len(entries) > 0 {
-			workspace = entries[0].CWD
-			if entries[0].Type == "session_meta" {
-				entries = entries[1:]
-			}
-		}
-		sort.SliceStable(entries, func(i, j int) bool {
-			return entries[i].Timestamp.Before(entries[j].Timestamp)
-		})
-		return entries, workspace, nil
-	}
-
-	entries, err := readSessionFile(ctx, config, path)
-	if err != nil {
-		return nil, "", err
-	}
-
-	// Merge subagent entries from Claude-style layout, when present.
-	subagentDir := filepath.Join(strings.TrimSuffix(path, ".jsonl"), "subagents")
-	if infos, err := os.ReadDir(subagentDir); err == nil {
-		for _, fi := range infos {
-			name := fi.Name()
-			if !strings.HasSuffix(name, ".jsonl") {
-				continue
-			}
-			if strings.HasPrefix(name, "agent-acompact") {
-				continue
-			}
-			sub, err := readSessionFile(ctx, config, filepath.Join(subagentDir, name))
-			if err == nil {
-				entries = append(entries, sub...)
-			}
-		}
-	}
-	return entries, workspaceFromPath(path), nil
 }
 
 func (c *GeminiCLI) roots() ([]string, error) {

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/tmc/cc"
+	"github.com/tmc/cc/ccfriction"
 )
 
 // Session is the normalized representation of a coding session from any agent.
@@ -42,6 +43,10 @@ type Session struct {
 	// attributed to a repository by the indexing service, and persisted as
 	// usage_events rows keyed on session_id.
 	Usage []UsageEvent `json:"usage,omitempty"`
+
+	// Friction holds the measured events and denominators. A non-nil empty
+	// slice records a measured session with no events.
+	Friction []ccfriction.Event `json:"friction,omitempty"`
 }
 
 // Message is a single message within a session.

@@ -60,6 +60,7 @@ func TestPiScan(t *testing.T) {
 		t.Fatalf("Scan returned %d sessions, want 1", len(got))
 	}
 	s := got[0]
+	checkFrictionRefresh(t, s)
 	if s.ID != "sid-pi" {
 		t.Errorf("ID = %q, want sid-pi", s.ID)
 	}

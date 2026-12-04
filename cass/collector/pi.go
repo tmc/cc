@@ -171,10 +171,7 @@ func (c *Pi) parseSession(ctx context.Context, config cass.ScanConfig, path stri
 		meta["session_links"] = links
 	}
 
-	id := sum.SessionID
-	if id == "" {
-		id = sessionID(path)
-	}
+	id := nativeSessionID(path, sum.SessionID)
 
 	return cass.Session{
 		ID:         id,
@@ -187,6 +184,7 @@ func (c *Pi) parseSession(ctx context.Context, config cass.ScanConfig, path stri
 		Messages:   messages,
 		Skills:     skills,
 		Stats:      stats,
+		Friction:   frictionEvents(c.Name(), entries),
 		Usage:      cass.UsageEvents(ccusage.FromEntries(c.Name(), entries)),
 		Metadata:   meta,
 	}, nil

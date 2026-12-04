@@ -3,6 +3,7 @@ package collector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,9 +11,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tmc/cc"
 	"github.com/tmc/cc/cass"
+	"github.com/tmc/cc/ccfriction"
 	"github.com/tmc/cc/ccpaths"
 	"github.com/tmc/cc/ccusage"
+	"github.com/tmc/cc/internal/opencoderead"
 )
 
 // OpenCode collects sessions from opencode's JSON storage.
@@ -73,8 +77,8 @@ func (c *OpenCode) Scan(ctx context.Context, config cass.ScanConfig, out chan<- 
 			if !config.Since.IsZero() && info.ModTime().Before(config.Since) {
 				continue
 			}
-			sess, err := c.parseSession(root)
-			if err != nil {
+			sess, err := c.parseSession(ctx, root)
+			if err != nil && sess.ID == "" {
 				continue
 			}
 			if config.Project != "" && !matchProject(sess, config.Project) {
@@ -117,8 +121,8 @@ func (c *OpenCode) scanRoot(ctx context.Context, root string, config cass.ScanCo
 			return nil
 		}
 
-		sess, err := c.parseSession(path)
-		if err != nil {
+		sess, err := c.parseSession(ctx, path)
+		if err != nil && sess.ID == "" {
 			return nil
 		}
 		if config.Project != "" && !matchProject(sess, config.Project) {
@@ -151,69 +155,13 @@ type openCodeSummary struct {
 	Files     int `json:"files"`
 }
 
-type openCodeMessageFile struct {
-	ID         string             `json:"id"`
-	SessionID  string             `json:"sessionID"`
-	Role       string             `json:"role"`
-	Time       openCodeTime       `json:"time"`
-	ParentID   string             `json:"parentID"`
-	ModelID    string             `json:"modelID"`
-	ProviderID string             `json:"providerID"`
-	Mode       string             `json:"mode"`
-	Agent      string             `json:"agent"`
-	Path       openCodePath       `json:"path"`
-	Cost       float64            `json:"cost"`
-	Tokens     openCodeTokens     `json:"tokens"`
-	Finish     string             `json:"finish"`
-	Summary    openCodeMsgSummary `json:"summary"`
-	Model      openCodeModel      `json:"model"`
-}
-
-type openCodeMsgSummary struct {
-	Title string `json:"title"`
-}
-
-type openCodeModel struct {
-	ProviderID string `json:"providerID"`
-	ModelID    string `json:"modelID"`
-}
-
-type openCodePath struct {
-	CWD  string `json:"cwd"`
-	Root string `json:"root"`
-}
-
 type openCodeTime struct {
 	Created   int64 `json:"created"`
 	Updated   int64 `json:"updated"`
 	Completed int64 `json:"completed"`
 }
 
-type openCodeTokens struct {
-	Input     int                `json:"input"`
-	Output    int                `json:"output"`
-	Reasoning int                `json:"reasoning"`
-	Cache     openCodeTokenCache `json:"cache"`
-}
-
-type openCodeTokenCache struct {
-	Read  int `json:"read"`
-	Write int `json:"write"`
-}
-
-type openCodePartFile struct {
-	ID        string         `json:"id"`
-	SessionID string         `json:"sessionID"`
-	MessageID string         `json:"messageID"`
-	Type      string         `json:"type"`
-	Text      string         `json:"text"`
-	Tool      string         `json:"tool"`
-	State     map[string]any `json:"state"`
-	Tokens    openCodeTokens `json:"tokens"`
-	Time      openCodeTime   `json:"time"`
-}
-
-func (c *OpenCode) parseSession(path string) (cass.Session, error) {
+func (c *OpenCode) parseSession(ctx context.Context, path string) (cass.Session, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return cass.Session{}, err
@@ -227,8 +175,8 @@ func (c *OpenCode) parseSession(path string) (cass.Session, error) {
 	}
 
 	root := c.storageRootFromSessionPath(path)
-	tr, err := readOpenCodeMessages(root, sf.ID, sf.ParentID)
-	if err != nil {
+	tr, partialErr := readOpenCodeMessages(ctx, root, sf.ID, sf.ParentID)
+	if err := ctx.Err(); err != nil {
 		return cass.Session{}, err
 	}
 	messages, stats, meta := tr.messages, tr.stats, tr.meta
@@ -285,9 +233,10 @@ func (c *OpenCode) parseSession(path string) (cass.Session, error) {
 		Messages:   messages,
 		Stats:      stats,
 		Usage:      tr.usage,
+		Friction:   tr.friction,
 		Skills:     tr.skills,
 		Metadata:   meta,
-	}, nil
+	}, partialErr
 }
 
 // readOpenCodeMessages reads one session's message and part files. opencode
@@ -302,24 +251,27 @@ func (c *OpenCode) parseSession(path string) (cass.Session, error) {
 // so the caller passes it: without it every subagent request would look like
 // ordinary work and -no-sidechain would mean something different here than for
 // every other harness.
-func readOpenCodeMessages(root, sessionID, parentID string) (openCodeTranscript, error) {
+func readOpenCodeMessages(ctx context.Context, root, sessionID, parentID string) (openCodeTranscript, error) {
 	messageDir := filepath.Join(root, "message", sessionID)
 	files, err := os.ReadDir(messageDir)
-	if err != nil {
-		return openCodeTranscript{stats: cass.SessionStats{ToolBreakdown: map[string]int{}}, meta: map[string]any{}}, nil
+	var errs []error
+	if err != nil && !os.IsNotExist(err) {
+		errs = append(errs, err)
 	}
 
-	var records []openCodeMessageFile
+	var records []opencoderead.Message
 	for _, f := range files {
 		if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(messageDir, f.Name()))
 		if err != nil {
+			errs = append(errs, err)
 			continue
 		}
-		var msg openCodeMessageFile
+		var msg opencoderead.Message
 		if err := json.Unmarshal(data, &msg); err != nil || msg.ID == "" {
+			errs = append(errs, fmt.Errorf("invalid opencode message %s", f.Name()))
 			continue
 		}
 		records = append(records, msg)
@@ -330,6 +282,7 @@ func readOpenCodeMessages(root, sessionID, parentID string) (openCodeTranscript,
 
 	stats := cass.SessionStats{ToolBreakdown: map[string]int{}}
 	var usage []cass.UsageEvent
+	var entries []cc.Entry
 	meta := map[string]any{}
 	var messages []cass.Message
 	var skills skillSet
@@ -338,7 +291,19 @@ func readOpenCodeMessages(root, sessionID, parentID string) (openCodeTranscript,
 	var last time.Time
 
 	for _, rec := range records {
-		parts := readOpenCodeParts(root, rec.ID)
+		parts, err := opencoderead.ReadParts(ctx, root, rec.ID)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		entry, err := rec.Entry(sessionID, parentID, parts)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		if entry.Message != nil {
+			entries = append(entries, entry)
+		}
+		// The collector's existing display and FTS order is by part ID.
+		sort.Slice(parts, func(i, j int) bool { return parts[i].ID < parts[j].ID })
 		content, toolNames := openCodeMessageContent(rec, parts)
 		created := unixMillis(rec.Time.Created)
 		if !created.IsZero() {
@@ -414,17 +379,23 @@ func readOpenCodeMessages(root, sessionID, parentID string) (openCodeTranscript,
 		messages[len(messages)-1].CreatedAt = last
 	}
 	stats.Sparkline = openCodeSparkline(messages)
+	var friction []ccfriction.Event
+	if len(errs) == 0 {
+		friction = frictionEvents("opencode", entries)
+	}
 	return openCodeTranscript{
+		friction: friction,
 		messages: messages,
 		stats:    stats,
 		usage:    usage,
 		meta:     meta,
 		skills:   skills.list("opencode"),
-	}, nil
+	}, errors.Join(errs...)
 }
 
 // openCodeTranscript is what readOpenCodeMessages derives from one session.
 type openCodeTranscript struct {
+	friction []ccfriction.Event
 	messages []cass.Message
 	stats    cass.SessionStats
 	usage    []cass.UsageEvent
@@ -446,34 +417,7 @@ func openCodeModelID(model, provider string) string {
 	return provider + "/" + model
 }
 
-func readOpenCodeParts(root, messageID string) []openCodePartFile {
-	partDir := filepath.Join(root, "part", messageID)
-	files, err := os.ReadDir(partDir)
-	if err != nil {
-		return nil
-	}
-	var parts []openCodePartFile
-	for _, f := range files {
-		if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(partDir, f.Name()))
-		if err != nil {
-			continue
-		}
-		var part openCodePartFile
-		if err := json.Unmarshal(data, &part); err != nil || part.ID == "" {
-			continue
-		}
-		parts = append(parts, part)
-	}
-	sort.Slice(parts, func(i, j int) bool {
-		return parts[i].ID < parts[j].ID
-	})
-	return parts
-}
-
-func openCodeMessageContent(msg openCodeMessageFile, parts []openCodePartFile) (string, []string) {
+func openCodeMessageContent(msg opencoderead.Message, parts []opencoderead.Part) (string, []string) {
 	var text strings.Builder
 	var tools []string
 	if msg.Summary.Title != "" {
@@ -497,7 +441,7 @@ func openCodeMessageContent(msg openCodeMessageFile, parts []openCodePartFile) (
 	return text.String(), tools
 }
 
-func openCodeModelProvider(msg openCodeMessageFile, model, provider string) (string, string) {
+func openCodeModelProvider(msg opencoderead.Message, model, provider string) (string, string) {
 	if msg.ModelID != "" {
 		model = msg.ModelID
 	}

@@ -182,10 +182,7 @@ func (c *Codex) parseSession(ctx context.Context, config cass.ScanConfig, path s
 		meta["iterm_session"] = itermSID
 	}
 
-	id := sum.SessionID
-	if id == "" {
-		id = sessionID(path)
-	}
+	id := nativeSessionID(path, sum.SessionID)
 
 	session := cass.Session{
 		ID:         id,
@@ -199,6 +196,7 @@ func (c *Codex) parseSession(ctx context.Context, config cass.ScanConfig, path s
 		Goals:      goals,
 		Skills:     skills,
 		Stats:      stats,
+		Friction:   codexFriction(agent, entries),
 		Usage:      cass.UsageEvents(ccusage.FromEntries(agent, ownEntries(entries))),
 		Metadata:   meta,
 	}

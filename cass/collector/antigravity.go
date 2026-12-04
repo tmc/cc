@@ -229,13 +229,7 @@ func (c *Antigravity) parseBrainSession(dir string) (cass.Session, error) {
 	}
 	meta["artifacts"] = artifacts
 
-	id := sum.SessionID
-	if id == "" {
-		id = filepath.Base(dir)
-	}
-	if !strings.HasPrefix(id, "ag-") {
-		id = "ag-" + id
-	}
+	id := antigravityID(dir, sum.SessionID)
 
 	workspace := sum.CWD
 	if workspace == "" {
@@ -270,9 +264,20 @@ func (c *Antigravity) parseBrainSession(dir string) (cass.Session, error) {
 		Subagents:  subagents,
 		Skills:     skills,
 		Stats:      stats,
+		Friction:   frictionEvents(c.Name(), entries),
 		Usage:      cass.UsageEvents(ccusage.FromEntries(c.Name(), entries)),
 		Metadata:   meta,
 	}, nil
+}
+
+func antigravityID(dir, id string) string {
+	if id == "" {
+		id = filepath.Base(dir)
+	}
+	if !strings.HasPrefix(id, "ag-") {
+		id = "ag-" + id
+	}
+	return id
 }
 
 func extractAntigravitySubagentRuns(ctx context.Context, sessionDir string, parentEntries []cc.Entry, parentSession cass.Session) []cass.SubagentRun {

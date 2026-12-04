@@ -88,6 +88,7 @@ func TestGeminiParseSession_ContentFormats(t *testing.T) {
 				t.Fatalf("parseSession: %v", err)
 			}
 
+			checkFrictionRefresh(t, sess)
 			if sess.Agent != "gemini-cli" {
 				t.Fatalf("agent = %q, want gemini-cli", sess.Agent)
 			}

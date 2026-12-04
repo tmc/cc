@@ -10,6 +10,7 @@ package opencoderead
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 )
 
 type openCodeSessionFile struct {
+	ParentID  string          `json:"parentID"`
 	ID        string          `json:"id"`
 	Slug      string          `json:"slug"`
 	Version   string          `json:"version"`
@@ -37,7 +39,9 @@ type openCodeSummary struct {
 	Files     int `json:"files"`
 }
 
-type openCodeMessageFile struct {
+// Message is an opencode message header, stored separately from its parts.
+type Message struct {
+	Cost       float64            `json:"cost"`
 	ID         string             `json:"id"`
 	SessionID  string             `json:"sessionID"`
 	Role       string             `json:"role"`
@@ -84,7 +88,8 @@ type openCodeTokenCache struct {
 	Write int `json:"write"`
 }
 
-type openCodePartFile struct {
+// Part is a record from an opencode message part file.
+type Part struct {
 	ID        string         `json:"id"`
 	SessionID string         `json:"sessionID"`
 	MessageID string         `json:"messageID"`
@@ -133,7 +138,7 @@ func ReadFile(ctx context.Context, path string) ([]ccmodel.Entry, error) {
 		return nil, err
 	}
 
-	var records []openCodeMessageFile
+	var records []Message
 	for _, f := range files {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -145,7 +150,7 @@ func ReadFile(ctx context.Context, path string) ([]ccmodel.Entry, error) {
 		if err != nil {
 			continue
 		}
-		var msg openCodeMessageFile
+		var msg Message
 		if err := json.Unmarshal(data, &msg); err != nil || msg.ID == "" {
 			continue
 		}
@@ -184,76 +189,91 @@ func ReadFile(ctx context.Context, path string) ([]ccmodel.Entry, error) {
 	}
 
 	for _, rec := range records {
-		parts := readOpenCodeParts(ctx, root, rec.ID)
-		blocks := openCodeBlocks(parts)
-		if len(blocks) == 0 && rec.Summary.Title != "" {
-			blocks = append(blocks, ccmodel.ContentBlock{Type: "text", Text: rec.Summary.Title})
+		// The transcript viewer includes readable parts of a partially
+		// available message; exact metrics require all of them.
+		parts, _ := ReadParts(ctx, root, rec.ID)
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		if len(blocks) == 0 {
-			continue
-		}
-		raw, err := json.Marshal(blocks)
+		e, err := rec.Entry(sf.ID, sf.ParentID, parts)
 		if err != nil {
 			return nil, err
 		}
-		t := unixMillis(rec.Time.Created)
-		usage := &ccmodel.Usage{
-			InputTokens:              rec.Tokens.Input,
-			OutputTokens:             rec.Tokens.Output,
-			CacheReadInputTokens:     rec.Tokens.Cache.Read,
-			CacheCreationInputTokens: rec.Tokens.Cache.Write,
+		if e.Message == nil {
+			continue
 		}
-		model := rec.ModelID
-		if model == "" {
-			model = rec.Model.ModelID
+		if e.CWD == "" {
+			e.CWD = sf.Directory
 		}
-		cwd := sf.Directory
-		if rec.Path.CWD != "" {
-			cwd = rec.Path.CWD
-		}
-		entries = append(entries, ccmodel.Entry{
-			Type:       rec.Role,
-			SessionID:  sf.ID,
-			UUID:       rec.ID,
-			ParentUUID: rec.ParentID,
-			Timestamp:  t,
-			CWD:        cwd,
-			Version:    sf.Version,
-			Slug:       sf.Slug,
-			Source:     "opencode",
-			Usage:      usage,
-			Message: &ccmodel.Message{
-				ID:      rec.ID,
-				Role:    rec.Role,
-				Content: raw,
-				Model:   model,
-				Usage:   usage,
-			},
-		})
+		e.Version, e.Slug = sf.Version, sf.Slug
+		entries = append(entries, e)
 	}
 	return entries, nil
 }
 
-func readOpenCodeParts(ctx context.Context, root, messageID string) []openCodePartFile {
+// Entry normalizes the header and parts. A message with no displayable
+// blocks has a zero entry, as in ReadFile.
+func (m Message) Entry(sessionID, parentID string, parts []Part) (ccmodel.Entry, error) {
+	blocks := openCodeBlocks(parts)
+	if len(blocks) == 0 && m.Summary.Title != "" {
+		blocks = append(blocks, ccmodel.ContentBlock{Type: "text", Text: m.Summary.Title})
+	}
+	if len(blocks) == 0 {
+		return ccmodel.Entry{}, nil
+	}
+	raw, err := json.Marshal(blocks)
+	if err != nil {
+		return ccmodel.Entry{}, err
+	}
+	usage := &ccmodel.Usage{
+		InputTokens:              m.Tokens.Input,
+		OutputTokens:             m.Tokens.Output,
+		CacheReadInputTokens:     m.Tokens.Cache.Read,
+		CacheCreationInputTokens: m.Tokens.Cache.Write,
+	}
+	model := m.ModelID
+	if model == "" {
+		model = m.Model.ModelID
+	}
+	e := ccmodel.Entry{
+		Type: m.Role, UUID: m.ID, ParentUUID: m.ParentID, SessionID: sessionID,
+		Timestamp: unixMillis(m.Time.Created), Source: "opencode", CWD: m.Path.CWD,
+		Usage:   usage,
+		Message: &ccmodel.Message{ID: m.ID, Role: m.Role, Model: model, Content: raw, Usage: usage},
+	}
+	if parentID != "" {
+		e.IsSidechain, e.AgentID = true, sessionID
+	}
+	return e, nil
+}
+
+// ReadParts reads one message's parts in tool execution order.
+func ReadParts(ctx context.Context, root, messageID string) ([]Part, error) {
 	partDir := filepath.Join(root, "part", messageID)
 	files, err := os.ReadDir(partDir)
-	if err != nil {
-		return nil
+	if os.IsNotExist(err) {
+		return nil, nil
 	}
-	var parts []openCodePartFile
+	if err != nil {
+		return nil, err
+	}
+	var parts []Part
+	var errs []error
 	for _, f := range files {
-		if ctx.Err() != nil {
-			return parts
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(partDir, f.Name()))
 		if err != nil {
+			errs = append(errs, err)
 			continue
 		}
-		var part openCodePartFile
+		var part Part
 		if err := json.Unmarshal(data, &part); err != nil || part.ID == "" {
+			errs = append(errs, fmt.Errorf("invalid opencode part %s", f.Name()))
 			continue
 		}
 		parts = append(parts, part)
@@ -265,10 +285,10 @@ func readOpenCodeParts(ctx context.Context, root, messageID string) []openCodePa
 		}
 		return ti < tj
 	})
-	return parts
+	return parts, errors.Join(errs...)
 }
 
-func openCodeBlocks(parts []openCodePartFile) []ccmodel.ContentBlock {
+func openCodeBlocks(parts []Part) []ccmodel.ContentBlock {
 	var blocks []ccmodel.ContentBlock
 	for _, part := range parts {
 		switch part.Type {
@@ -296,10 +316,11 @@ func openCodeBlocks(parts []openCodePartFile) []ccmodel.ContentBlock {
 	return blocks
 }
 
-func openCodeToolResult(part openCodePartFile, toolUseID string) (ccmodel.ContentBlock, bool) {
+func openCodeToolResult(part Part, toolUseID string) (ccmodel.ContentBlock, bool) {
 	content, hasOutput := openCodeStateString(part.State, "output")
 	errText, hasError := openCodeStateString(part.State, "error")
-	if !hasOutput && !hasError {
+	status, _ := part.State["status"].(string)
+	if !hasOutput && !hasError && status != "completed" && status != "error" {
 		return ccmodel.ContentBlock{}, false
 	}
 	if !hasOutput {
@@ -309,7 +330,7 @@ func openCodeToolResult(part openCodePartFile, toolUseID string) (ccmodel.Conten
 		Type:      "tool_result",
 		ToolUseID: toolUseID,
 		Content:   content,
-		IsError:   hasError,
+		IsError:   hasError || status == "error",
 	}, true
 }
 
@@ -349,7 +370,7 @@ func openCodeToolName(name string) string {
 	}
 }
 
-func openCodePartMillis(part openCodePartFile) int64 {
+func openCodePartMillis(part Part) int64 {
 	if part.Time.Created != 0 {
 		return part.Time.Created
 	}
