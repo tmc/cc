@@ -16,6 +16,8 @@ func TestIsSessionPath(t *testing.T) {
 		want bool
 	}{
 		{"/Users/u/.gemini/tmp/proj/chats/session-2026-04-03T22-56-d00a4143.json", true},
+		{"session-2026-04-03T22-56-d00a4143.json", true},
+		{"session-state.json", false},
 		{"/Users/u/.gemini/tmp/proj/logs.json", false},
 		{"/Users/u/.gemini/projects/-proj/abc.jsonl", false},
 		{"/Users/u/.gemini/tmp/proj/chats/other.json", false},
@@ -87,16 +89,16 @@ func TestReadFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
-	if len(entries) != 4 {
-		t.Fatalf("len(entries) = %d, want 4 (meta, user, assistant, tool_result)", len(entries))
+	if len(entries) != 5 || entries[1].Subtype != "info" || entries[1].Content != "Gemini CLI update available" {
+		t.Fatalf("want meta, info, user, assistant, tool_result, got %+v", entries)
 	}
 	if entries[0].CWD != "/work/myproj" || entries[0].SessionID != "d00a4143-e123-42c2-a19f-874687c50621" {
 		t.Errorf("meta entry = %+v", entries[0])
 	}
-	if entries[1].Message.TextContent() != "hello gemini" {
-		t.Errorf("user text = %q", entries[1].Message.TextContent())
+	if entries[2].Message.TextContent() != "hello gemini" {
+		t.Errorf("user text = %q", entries[2].Message.TextContent())
 	}
-	asst := entries[2]
+	asst := entries[3]
 	if asst.Message.Model != "gemini-3.1-pro" {
 		t.Errorf("model = %q, want gemini-3.1-pro", asst.Message.Model)
 	}
@@ -107,7 +109,7 @@ func TestReadFile(t *testing.T) {
 	if len(tus) != 1 || tus[0].Name != "View" {
 		t.Errorf("toolUses = %+v", tus)
 	}
-	trs := entries[3].Message.ToolResults()
+	trs := entries[4].Message.ToolResults()
 	if len(trs) != 1 || trs[0].Content != "package main" || trs[0].IsError {
 		t.Errorf("toolResults = %+v", trs)
 	}
@@ -162,5 +164,29 @@ func TestWorkspaceHashTakesPriority(t *testing.T) {
 	}
 	if got := workspaceFromPath(path, hash); got != hashed {
 		t.Errorf("workspace = %q, want %q", got, hashed)
+	}
+}
+
+func TestCallOutcomesAndDiagnostics(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session-2026-04-01T09-30-abcd.json")
+	data := `{"sessionId":"gem","messages":[
+ {"type":"info","content":"start"},
+ {"type":"gemini","model":"a","toolCalls":[{"name":"read_file","args":{"file_path":"a"},"status":"success"},{"id":"call","name":"replace","status":"cancelled"}]},
+ {"type":"gemini","model":"b","tokens":{"input":12,"cached":7,"output":3,"thoughts":2},"toolCalls":[{"name":"read_file","status":"executing"}]},
+ {"type":"error","content":"quota"}
+]}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	es, err := ReadFile(t.Context(), path)
+	if err != nil || len(es) != 5 {
+		t.Fatalf("read %d entries: %v", len(es), err)
+	}
+	uses, results := es[1].Message.ToolUses(), es[2].Message.ToolResults()
+	if len(uses) != 2 || len(results) != 2 || uses[0].InputPath() != "a" || uses[0].ID == "" || uses[0].ID != results[0].ToolUseID || results[0].IsError || results[1].ToolUseID != "call" || !results[1].IsError {
+		t.Errorf("uses = %+v, results = %+v", uses, results)
+	}
+	if es[0].Subtype != "info" || es[3].Message.ToolUses()[0].ID == uses[0].ID || es[3].Message.Usage.OutputTokens != 5 || !es[4].IsAPIErrorMessage {
+		t.Errorf("diagnostics or usage = %+v", es)
 	}
 }
