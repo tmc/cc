@@ -7,10 +7,10 @@
 //
 //   - [ClaudeCode]: ~/.claude/projects/ JSONL session files
 //   - [Codex]: ~/.codex/sessions/ JSONL session files
-//   - [GeminiCLI]: ~/.gemini/tmp/<project>/chats/ session JSON files
+//   - [GeminiCLI]: ~/.gemini/tmp/<project>/chats/ chat snapshots and JSONL journals
 //   - [Cursor]: Cursor IDE workspace storage
 //   - [OpenClaw]: ~/.openclaw/agents/<agent>/sessions/ JSONL files
-//   - [OpenCode]: ~/.local/share/opencode/storage session data
+//   - [OpenCode]: opencode.db and the storage tree under ~/.local/share/opencode
 //   - [Antigravity]: ~/.gemini/antigravity/ and ~/.gemini/antigravity-cli/
 //     session data; swarm coordinators and members are indexed as agent-team
 //     leads and members, with the swarm ID as the team name

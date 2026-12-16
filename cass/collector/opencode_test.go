@@ -2,13 +2,115 @@ package collector
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/tmc/cc/cass"
 )
+
+func TestOpenCodeDatabase(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "opencode.db")
+	db, err := sql.Open("sqlite", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	schema, err := os.ReadFile("../../testdata/opencode.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(string(schema)); err != nil {
+		t.Fatal(err)
+	}
+	c := &OpenCode{Root: root}
+	if d, err := c.Detect(t.Context()); err != nil || !d.Found {
+		t.Fatalf("Detect = %+v, %v", d, err)
+	}
+	scan := func(config cass.ScanConfig) map[string]cass.Session {
+		t.Helper()
+		out := make(chan cass.Session, 8)
+		if err := c.Scan(t.Context(), config, out); err != nil {
+			t.Fatal(err)
+		}
+		got := make(map[string]cass.Session)
+		for s := range out {
+			if _, ok := got[s.ID]; ok {
+				t.Fatalf("duplicate session %s", s.ID)
+			}
+			got[s.ID] = s
+		}
+		return got
+	}
+	got := scan(cass.ScanConfig{Paths: []string{root, file}})
+	if len(got) != 3 {
+		t.Fatalf("got %d sessions, want 3", len(got))
+	}
+	for _, tt := range []struct {
+		id, model, link string
+		tokens          int
+	}{
+		{"ses_parent", "local/beta", "", 23},
+		{"ses_child", "local/small", "parent", 7},
+		{"ses_fork", "local/alpha", "fork", 3},
+	} {
+		s := got[tt.id]
+		history, _ := s.Metadata["model_history"].([]string)
+		if s.SourcePath != file+"#"+tt.id || !slices.Equal(history, []string{tt.model}) {
+			t.Errorf("%s: source %q, models %v", tt.id, s.SourcePath, history)
+		}
+		if len(s.Usage) != 1 || s.Usage[0].Total() != tt.tokens || s.Usage[0].IsSidechain != (tt.link == "parent") {
+			t.Errorf("%s: usage %+v", tt.id, s.Usage)
+		}
+		if tt.link != "" {
+			links, _ := s.Metadata["session_links"].([]cass.SessionLink)
+			if len(links) != 1 || links[0].TargetSession != "ses_parent" || links[0].Action != tt.link {
+				t.Errorf("%s: links %+v", tt.id, links)
+			}
+		}
+	}
+	for _, config := range []cass.ScanConfig{
+		{Paths: []string{file + "#ses_fork"}},
+		{Since: time.UnixMilli(1100)},
+	} {
+		if got := scan(config); len(got) != 1 || got["ses_fork"].ID != "ses_fork" {
+			t.Errorf("Scan(%+v) = %+v, want only ses_fork", config, got)
+		}
+	}
+}
+
+func TestOpenCodeModelChanges(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "message", "ses_model"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for i, row := range []string{
+		`{"id":"1","role":"assistant","providerID":"p","modelID":"a","tokens":{"input":2}}`,
+		`{"id":"2","role":"assistant","providerID":"p","modelID":"summary","summary":true,"tokens":{"input":5}}`,
+		`{"id":"3","role":"assistant","providerID":"p","modelID":"b","tokens":{"input":3}}`,
+		`{"id":"4","role":"assistant","modelID":"failed","error":{"name":"aborted"}}`,
+		`{"id":"5","role":"user","model":{"modelID":"requested"},"summary":{"title":"next"}}`,
+	} {
+		writeFile(t, filepath.Join(root, "message", "ses_model", strconv.Itoa(i)+".json"), row)
+	}
+	path := filepath.Join(root, "session", "p", "ses_model.json")
+	mkdirAll(t, filepath.Dir(path))
+	writeFile(t, path, `{"id":"ses_model"}`)
+	tr, err := new(OpenCode).parseSession(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, _ := tr.Metadata["model_history"].([]string)
+	if tr.Metadata["model"] != "b" || !slices.Equal(history, []string{"p/a", "p/b"}) ||
+		len(tr.Usage) != 3 || tr.Stats.InputTokens != 10 || len(tr.Messages) != 1 || tr.Messages[0].Content != "next" {
+		t.Errorf("transcript = %+v", tr)
+	}
+}
 
 func TestOpenCodeNameAndDetect(t *testing.T) {
 	c := &OpenCode{Root: filepath.Join(t.TempDir(), "missing")}

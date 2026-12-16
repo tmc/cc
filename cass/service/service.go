@@ -620,7 +620,7 @@ func (s *Service) IndexPaths(ctx context.Context, filePaths []string) (int, erro
 			groups[name] = g
 		}
 		switch name {
-		case "antigravity", "cursor", "openclaw":
+		case "antigravity", "cursor", "openclaw", "opencode":
 			g.dirs[path] = struct{}{}
 		default:
 			g.dirs[filepath.Dir(path)] = struct{}{}
