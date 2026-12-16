@@ -2,12 +2,17 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/tmc/cc"
+	"github.com/tmc/cc/ccusage"
 )
 
 // TestToGeminiMessagesDrops asserts that tool_use, tool_result, and
@@ -79,8 +84,11 @@ func TestToGeminiMessagesDrops(t *testing.T) {
 	if asst == nil {
 		t.Fatal("no assistant message emitted")
 	}
-	if asst.Tokens.Input != 100 || asst.Tokens.Output != 50 || asst.Tokens.Cached != 25 {
-		t.Errorf("tokens = %+v, want {100 50 25}", asst.Tokens)
+	if len(msgs) != 2 || asst.Content != "reply" {
+		t.Fatalf("unexpected transfer of tool data: %+v", msgs)
+	}
+	if asst.Tokens.Input != 125 || asst.Tokens.Total != 175 || asst.Tokens.Output != 50 || asst.Tokens.Cached != 25 {
+		t.Errorf("tokens = %+v, want {125 50 25 175}", asst.Tokens)
 	}
 
 	var buf bytes.Buffer
@@ -90,5 +98,56 @@ func TestToGeminiMessagesDrops(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("warn output missing %q; got:\n%s", want, out)
 		}
+	}
+}
+
+func TestEncodeChat(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GEMINI_HOME", home)
+	if err := os.WriteFile(filepath.Join(home, "projects.json"), []byte(`{"projects":{"/work/example":"demo"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 12, 16, 10, 7, 0, 0, time.UTC)
+	entries := []cc.Entry{
+		{UUID: "q", Timestamp: start, Message: &cc.Message{Role: "user", Content: json.RawMessage(`"question"`)}},
+		{UUID: "a", Timestamp: start.Add(time.Second), Message: &cc.Message{Role: "assistant", Content: json.RawMessage(`"answer"`), Model: "alpha", Usage: &cc.Usage{InputTokens: 8, OutputTokens: 5, CacheReadInputTokens: 3, CacheCreationInputTokens: 2}}},
+	}
+	msgs, _ := toGeminiMessages(entries)
+	chat := geminiChatFile{SessionID: "abcd-1234", ProjectHash: fmt.Sprintf("%x", sha256.Sum256([]byte("/work/example"))), StartTime: formatTS(start), LastUpdated: formatTS(entries[1].Timestamp), Messages: msgs}
+	path, err := defaultGeminiOutPath("/work/example", chat.SessionID, chat.StartTime)
+	if err != nil || path != filepath.Join(home, "tmp", "demo", "chats", "session-2026-12-16T10-07-abcd1234.jsonl") {
+		t.Fatalf("default path %s, %v", path, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		path    string
+		journal bool
+	}{{path, true}, {strings.TrimSuffix(path, "l"), false}, {filepath.Join(home, "copy.json"), false}} {
+		t.Run(filepath.Base(tt.path), func(t *testing.T) {
+			data, err := encodeChat(chat, tt.journal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(tt.path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := cc.ReadFile(t.Context(), tt.path)
+			if err != nil || len(got) != 3 {
+				t.Fatalf("decoded %d entries: %v", len(got), err)
+			}
+			if got[0].CWD != "/work/example" || got[1].Message.TextContent() != "question" || got[2].Message.TextContent() != "answer" || got[2].Message.Model != "alpha" {
+				t.Errorf("chat content differs: %+v", got)
+			}
+			u := ccusage.FromEntries("gemini", got)
+			if len(u) != 1 || u[0].Input != 10 || u[0].CacheRead != 3 || u[0].Output != 5 || u[0].Total() != 18 {
+				t.Errorf("usage = %+v", u)
+			}
+			fromPipe, err := cc.ReadAll(t.Context(), bytes.NewReader(data))
+			if err != nil || len(fromPipe) != 3 || fromPipe[2].Message.TextContent() != "answer" {
+				t.Fatalf("read pipe: %d entries, %v", len(fromPipe), err)
+			}
+		})
 	}
 }
