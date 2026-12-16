@@ -1,10 +1,39 @@
 package main
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestReplayOpenCodeDatabase(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("OPENCODE_HOME", root)
+	path := filepath.Join(root, "opencode.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	schema, err := os.ReadFile("../../testdata/opencode.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(string(schema)); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"ses_parent", "parent"} {
+		got, ok := findOpenCodeSessionFile(id)
+		if !ok || got != path+"#ses_parent" {
+			t.Fatalf("findOpenCodeSessionFile(%q) = %q, %t", id, got, ok)
+		}
+		m, _, _, err := loadMessages(got, false)
+		if err != nil || len(m) != 3 || m[1].Type != "model notice" {
+			t.Fatalf("loadMessages = %+v, %v", m, err)
+		}
+	}
+}
 
 func TestFindOpenCodeSessionFile(t *testing.T) {
 	root := t.TempDir()
