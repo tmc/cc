@@ -1,0 +1,53 @@
+{
+  "title": "Review the example package",
+  "members": {
+    "coordinator": {
+      "conversation_id": "00000009-1111-4111-8111-000000000009",
+      "role": "coordinator",
+      "desired_state": "RUNNING",
+      "desired_model": "gemini-4-neon-medium",
+      "applied_model": "gemini-4-neon-medium",
+      "workspace_mode": "inherit",
+      "phase": "RUNNING",
+      "wake_mode": "mentions",
+      "wait_since": 49,
+      "last_read_seq": 49,
+      "last_nudged_seq": 49,
+      "last_park_blocked_seq": 21,
+      "killed": false,
+      "model": "gemini-4-neon-medium"
+    },
+    "interface-reviewer": {
+      "conversation_id": "00000004-1111-4111-8111-000000000004",
+      "role": "worker",
+      "desired_state": "KILLED",
+      "desired_model": "gemini-4-neon-medium",
+      "applied_model": "gemini-4-neon-medium",
+      "workspace_mode": "inherit",
+      "phase": "KILLED",
+      "wake_mode": "working",
+      "wait_since": 22,
+      "last_read_seq": 22,
+      "last_nudged_seq": 22,
+      "last_park_blocked_seq": 21,
+      "killed": true,
+      "model": "gemini-4-neon-medium"
+    },
+    "tester": {
+      "conversation_id": "00000010-1111-4111-8111-000000000010",
+      "role": "worker",
+      "desired_state": "KILLED",
+      "desired_model": "gemini-4-neon-medium",
+      "applied_model": "gemini-4-neon-medium",
+      "workspace_mode": "inherit",
+      "phase": "KILLED",
+      "wake_mode": "working",
+      "wait_since": 22,
+      "last_read_seq": 22,
+      "last_nudged_seq": 22,
+      "last_park_blocked_seq": 0,
+      "killed": true,
+      "model": "gemini-4-neon-medium"
+    }
+  }
+}

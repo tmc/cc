@@ -1,0 +1,28 @@
+{
+  "goal": {
+    "title": "Review the example",
+    "line": "Check the API and the tests."
+  },
+  "tasks": {
+    "interface-reviewer": "Check the API",
+    "tester": "Review the tests"
+  },
+  "threads": [
+    {
+      "id": "t-api",
+      "title": "API",
+      "goal": "Check exported names.",
+      "tasks": [
+        "interface-reviewer"
+      ]
+    },
+    {
+      "id": "t-tests",
+      "title": "Tests",
+      "goal": "Check test coverage.",
+      "tasks": [
+        "tester"
+      ]
+    }
+  ]
+}

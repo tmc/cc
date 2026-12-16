@@ -1,0 +1,26 @@
+{
+  "id": "00000005-1111-4111-8111-000000000005",
+  "recipient": "00000004-1111-4111-8111-000000000004",
+  "sender": "00000009-1111-4111-8111-000000000009",
+  "priority": "MESSAGE_PRIORITY_HIGH",
+  "timestamp": "2026-01-01T07:21:10.102385Z",
+  "renderDetails": {
+    "messageTitle": "Message from @coordinator"
+  },
+  "content": "You have just started. Synthetic fixture text. Note for @interface-reviewer.",
+  "sourceMetadata": {
+    "tool": {
+      "conversationId": "00000009-1111-4111-8111-000000000009",
+      "stepIndex": 19,
+      "toolCall": {
+        "id": "call_14791976664066442231",
+        "name": "swarm",
+        "argumentsJson": "Synthetic fixture text."
+      }
+    },
+    "conversationId": "00000009-1111-4111-8111-000000000009",
+    "stepIndex": 19,
+    "rootConversationId": "00000009-1111-4111-8111-000000000009",
+    "contentKind": "CONTENT_KIND_CONVERSATION"
+  }
+}

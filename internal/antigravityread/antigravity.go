@@ -179,6 +179,9 @@ func readTranscriptFile(ctx context.Context, path, sessionID, sessionDir string)
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, ccmodel.InitialBufferSize), ccmodel.MaxLineSize)
 
+	// transcript.jsonl stores each tool argument value JSON-encoded
+	// ({"action":"\"add\""}); transcript_full.jsonl stores plain values.
+	encodedArgs := filepath.Base(path) == "transcript.jsonl"
 	var steps []agStep
 	for sc.Scan() {
 		if err := ctx.Err(); err != nil {
@@ -192,6 +195,11 @@ func readTranscriptFile(ctx context.Context, path, sessionID, sessionDir string)
 		var step agStep
 		if err := json.Unmarshal(line, &step); err != nil {
 			continue
+		}
+		if encodedArgs {
+			for i := range step.ToolCalls {
+				step.ToolCalls[i].Args = decodeArgValues(step.ToolCalls[i].Args)
+			}
 		}
 		steps = append(steps, step)
 	}
@@ -531,6 +539,33 @@ func normalizeToolName(name string) string {
 	default:
 		return name
 	}
+}
+
+// decodeArgValues decodes the JSON-encoded values of a transcript.jsonl
+// tool-call argument object. Values that do not decode, such as those
+// truncated in steps restored later from transcript_full.jsonl, are kept.
+func decodeArgValues(raw json.RawMessage) json.RawMessage {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return raw
+	}
+	changed := false
+	for k, v := range obj {
+		var s string
+		if json.Unmarshal(v, &s) != nil || !json.Valid([]byte(s)) {
+			continue
+		}
+		obj[k] = json.RawMessage(s)
+		changed = true
+	}
+	if !changed {
+		return raw
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return out
 }
 
 func cleanArgs(raw json.RawMessage) json.RawMessage {
