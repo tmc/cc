@@ -91,6 +91,9 @@ func streamFormat(path string) string {
 		if len(line) == 0 {
 			continue
 		}
+		if kind := commandStream(line); kind != "" {
+			return kind
+		}
 		if geminiread.IsHeader(line) {
 			return "gemini"
 		}

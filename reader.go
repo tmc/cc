@@ -261,6 +261,10 @@ func (r *Reader) next() (Entry, bool) {
 				line = r.scanner.Bytes()
 				first = append([]byte("{"), bytes.TrimSpace(line)...)
 			}
+			if kind := commandStream(first); kind != "" {
+				r.journal, r.err = readCommandStream(r.ctx, r.scanner, kind)
+				return r.first()
+			}
 			if geminiread.IsHeader(first) {
 				r.journal, r.err = geminiread.ReadJournal(r.ctx, "", r.scanner)
 				return r.first()
