@@ -27,13 +27,22 @@ var subcommands = map[string]subcommandSpec{
 	"config":   {binary: "ccconfig"},
 	"loc":      {binary: "ccloc"},
 	"sessions": {binary: "ccsessions"},
+	"browse":   {binary: "ccbrowse"},
+	"render":   {binary: "ccrender"},
+	"resume":   {binary: "ccresume"},
+	"fmt":      {binary: "ccfmt"},
 	"cat":      {binary: "cccat"},
 	"stats":    {binary: "ccstats"},
 	"tool":     {binary: "cctool"},
 	"files":    {binary: "ccfiles"},
 	"diff":     {binary: "ccdiff"},
+	"distill":  {binary: "ccdistill"},
 	"time":     {binary: "cctime"},
 	"err":      {binary: "ccerr"},
+	"hooks":    {binary: "cchooks"},
+	"import":   {binary: "ccimport"},
+	"peer":     {binary: "ccpeer"},
+	"swarm":    {binary: "ccswarm"},
 	"team":     {binary: "ccteam"},
 	"spawn":    {binary: "ccspawn"},
 	"inbox":    {binary: "ccinbox"},
@@ -165,6 +174,23 @@ Commands:
   history, h   Search session history
   config, c    Manage configuration
   loc, l       Show agent cache location
+  sessions, ss List recent sessions
+  browse       Browse sessions in a read-only TUI
+  render       Render a session transcript in the pager
+  resume       Find and resume a recent session
+  fmt          Format session transcripts
+  cat          Filter and display session entries
+  stats        Report token usage and tool counts
+  tool         Extract tool-use details
+  files        Extract file operations
+  diff         Show file changes from sessions
+  distill      Turn session histories into SFT records
+  time         Show event timeline
+  err          Find errors and retries
+  hooks        Report coding-agent hook configuration
+  import       Convert Claude Code sessions to Gemini format
+  peer         Exchange messages between Claude Code sessions
+  swarm        Inspect multi-agent swarms and teams
   team, t      Manage agent teams
   spawn, sp    Spawn Claude Code agents
   inbox, in    Read/write agent inbox messages
