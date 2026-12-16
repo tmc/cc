@@ -165,3 +165,61 @@ func TestReadFilePiUsageShapes(t *testing.T) {
 		})
 	}
 }
+
+func TestPiCustomSessionDirectory(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_SESSION_DIR", dir)
+	header := `{"type":"session","version":3,"id":"custom-id"}`
+	for _, test := range []struct {
+		name, line string
+		want       bool
+	}{
+		{"custom.jsonl", header, true},
+		{"other.jsonl", `{"type":"session_meta","payload":{}}`, false},
+	} {
+		path := filepath.Join(dir, test.name)
+		writeTestFile(t, path, test.line)
+		if got := IsSessionPath(path); got != test.want {
+			t.Errorf("IsSessionPath(%s) = %t, want %t", test.name, got, test.want)
+		}
+	}
+	// --session-dir can write outside the configured root.
+	path := filepath.Join(t.TempDir(), "2026-12-16T11-19-14-405Z_custom-id.jsonl")
+	writeTestFile(t, path, header)
+	if !IsSessionPath(path) {
+		t.Errorf("did not recognize %q", path)
+	}
+}
+
+func TestPiBranchModel(t *testing.T) {
+	const prefix = `{"type":"session","version":3,"id":"tree"}
+{"type":"model_change","id":"a","modelId":"first","parentId":null}
+{"type":"message","id":"b","parentId":"a","message":{"role":"user","content":"start"}}
+{"type":"model_change","id":"c","parentId":"b","modelId":"second"}
+`
+	const suffix = `{"type":"message","id":"d","parentId":"c","message":{"role":"assistant","content":"second"}}
+{"type":"branch_summary","id":"e","parentId":"b","fromId":"d","summary":"back"}
+{"type":"message","id":"f","parentId":"e","message":{"role":"assistant","content":"first"}}
+{"type":"message","id":"g","parentId":"f","message":{"role":"assistant","model":"third","content":"resumed","provider":"omlx","responseModel":"keepalive"}}
+{"type":"message","id":"h","parentId":"g","message":{"role":"assistant","content":"third"}}
+{"type":"message","id":"i","parentId":null,"message":{"role":"assistant","content":"new root"}}`
+	path := filepath.Join(t.TempDir(), "tree.jsonl")
+	writeTestFile(t, path, prefix+suffix)
+	for _, offset := range []int64{0, int64(len(prefix))} {
+		es, end, err := ReadFileFrom(t.Context(), path, offset)
+		if err != nil || end != int64(len(prefix+suffix)) {
+			t.Fatalf("offset %d: end %d, %v", offset, end, err)
+		}
+		if offset == 0 {
+			es = es[4:]
+		}
+		if len(es) != 6 {
+			t.Fatalf("offset %d: %d suffix entries", offset, len(es))
+		}
+		for i, want := range map[int]string{0: "second", 2: "first", 3: "third", 4: "third", 5: ""} {
+			if es[i].Message == nil || es[i].Message.Model != want {
+				t.Errorf("offset %d: suffix %d: got %+v, want model %q", offset, i, es[i].Message, want)
+			}
+		}
+	}
+}

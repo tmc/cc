@@ -31,9 +31,10 @@ func TestReadFilePi(t *testing.T) {
 		t.Fatalf("ReadFile: %v", err)
 	}
 
-	// session_meta + user + assistant + toolResult (control entries skipped).
-	if len(entries) != 4 {
-		t.Fatalf("got %d entries, want 4: %#v", len(entries), entries)
+	// The selection is metadata, separate from the model that responded.
+	if len(entries) != 6 || entries[1].Subtype != "model_switch" || entries[1].TurnModel != "claude-sonnet-4" ||
+		entries[2].Subtype != "thinking_level_change" || entries[2].ParentUUID != entries[1].UUID {
+		t.Fatalf("got %d entries, want 6: %#v", len(entries), entries)
 	}
 	for _, e := range entries {
 		if e.Source != "pi" {
@@ -68,9 +69,9 @@ func TestReadFilePi(t *testing.T) {
 		t.Errorf("counts = user:%d asst:%d tools:%d", sum.UserMessages, sum.AsstMessages, sum.ToolUses)
 	}
 
-	assistant := entries[2]
+	assistant := entries[4]
 	if assistant.Type != "assistant" {
-		t.Fatalf("entries[2] = %q, want assistant", assistant.Type)
+		t.Fatalf("entries[4] = %q, want assistant", assistant.Type)
 	}
 	if assistant.Usage == nil || assistant.Usage.InputTokens != 100 || assistant.Usage.OutputTokens != 20 ||
 		assistant.Usage.CacheReadInputTokens != 5 || assistant.Usage.CacheCreationInputTokens != 2 {
@@ -94,9 +95,9 @@ func TestReadFilePi(t *testing.T) {
 		t.Fatalf("tool uses = %#v, want one Read/call_01", uses)
 	}
 
-	toolResult := entries[3]
+	toolResult := entries[5]
 	if toolResult.Type != "user" {
-		t.Fatalf("entries[3] = %q, want user (normalized toolResult)", toolResult.Type)
+		t.Fatalf("entries[5] = %q, want user (normalized toolResult)", toolResult.Type)
 	}
 	if !toolResult.Message.IsToolResultOnly() {
 		t.Fatalf("toolResult entry not tool-result-only: %#v", toolResult)
@@ -314,5 +315,32 @@ func TestPiIndexEntries(t *testing.T) {
 	}
 	if found.SessionID != "idx-sid" || found.ProjectPath != "/work/idx" || found.FirstPrompt != "first prompt here" {
 		t.Fatalf("index entry = %#v", *found)
+	}
+}
+
+func TestPiSwitchAndNestedResults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".pi", "agent", "sessions", "work", "test.jsonl")
+	writeTestFile(t, path, `{"type":"session","version":3,"id":"s","cwd":"/src"}
+{"type":"model_change","id":"a","modelId":"first"}
+{"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"tool_use","name":"edit","id":"tool","input":{"path":"a.go","oldText":"a","newText":"b"}}]}}
+{"type":"message","id":"c","parentId":"b","message":{"role":"user","content":[{"type":"tool_result","toolCallId":"tool","isError":true,"content":[{"type":"text","text":"conflict"}]}]}}
+{"type":"compaction","id":"d","parentId":"c","summary":"retry","tokensBefore":92}
+{"type":"model_change","id":"e","parentId":"d","modelId":"second"}
+{"type":"message","id":"f","parentId":"e","message":{"role":"assistant","content":[],"stopReason":"stop","usage":{"input":5,"output":2}}}`)
+	es, err := ReadFile(t.Context(), path)
+	if err != nil || len(es) != 7 {
+		t.Fatalf("read %d entries: %v", len(es), err)
+	}
+	if es[1].Subtype != "model_switch" || es[2].Message.Model != "first" || es[2].ParentUUID != "a" {
+		t.Errorf("first response = %+v", es[2])
+	}
+	uses, results := es[2].Message.ToolUses(), es[3].Message.ToolResults()
+	if len(uses) != 1 || uses[0].InputPath() != "a.go" || len(uses[0].TextEdits()) != 1 ||
+		len(results) != 1 || results[0].ToolUseID != "tool" || !results[0].IsError || results[0].Content != "conflict" || len(results[0].ContentRaw) == 0 {
+		t.Fatalf("pair = %+v, %+v", uses, results)
+	}
+	if es[4].Subtype != "compact_boundary" || es[4].CompactMetadata.PreTokens != 92 || es[5].TurnModel != "second" ||
+		es[6].Message.Model != "second" || es[6].Message.Usage.OutputTokens != 2 {
+		t.Errorf("last entries = %+v", es[4:])
 	}
 }
