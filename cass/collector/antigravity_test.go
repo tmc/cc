@@ -13,7 +13,43 @@ import (
 
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/cass"
+	"github.com/tmc/cc/ccusage"
 )
+
+func TestAntigravityWorkerHistory(t *testing.T) {
+	const root = "../../testdata/antigravity-switch/brain/"
+	c := &Antigravity{}
+	s, err := c.parseBrainSession(root + "worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, _ := s.Metadata["model_history"].([]string)
+	runs, _ := s.Metadata["model_runs"].([]ccusage.ModelRun)
+	if s.Metadata["model"] != "a" || strings.Join(history, ",") != "a,b,a" || len(runs) != 3 || runs[1].TotalTokens != 12 {
+		t.Fatalf("worker metadata = %+v", s.Metadata)
+	}
+	s, err = c.parseBrainSession(root + "lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Subagents) != 2 {
+		t.Fatalf("got %d workers, want 2", len(s.Subagents))
+	}
+	for _, r := range s.Subagents {
+		switch r.AgentID {
+		case "review":
+			if r.Model != "b" || r.TotalTokens != 69 || r.ToolUses != 3 {
+				t.Errorf("worker including checkpoint = %+v", r)
+			}
+		case "worker":
+			if r.Model != "a" || r.TotalTokens != 36 || r.ToolUses != 4 {
+				t.Errorf("worker returning to original model = %+v", r)
+			}
+		default:
+			t.Errorf("unexpected worker %s", r.AgentID)
+		}
+	}
+}
 
 func TestAntigravityNameAndDetect(t *testing.T) {
 	c := &Antigravity{Root: filepath.Join(t.TempDir(), "missing")}
