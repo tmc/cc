@@ -20,6 +20,8 @@ type Swarm struct {
 	CoordinatorID   string                 `json:"coordinator_id,omitempty"`
 	CoordinatorPath string                 `json:"coordinator_path,omitempty"`
 	Workspace       string                 `json:"workspace,omitempty"`
+	Goal            string                 `json:"goal,omitempty"`
+	Threads         []Thread               `json:"threads,omitempty"`
 	CreatedAt       time.Time              `json:"created_at,omitempty"`
 	UpdatedAt       time.Time              `json:"updated_at,omitempty"`
 	Members         []Member               `json:"members,omitempty"`
@@ -37,11 +39,26 @@ type Member struct {
 	Model          string `json:"model,omitempty"`
 	AppliedModel   string `json:"applied_model,omitempty"`
 	WorkspaceMode  string `json:"workspace_mode,omitempty"`
+	Workspace      string `json:"workspace,omitempty"` // comma-separated paths
 	Phase          string `json:"phase,omitempty"`
+	WakeMode       string `json:"wake_mode,omitempty"`
+	Liveness       string `json:"liveness,omitempty"` // "alive" or "killed" (Antigravity)
 	Killed         bool   `json:"killed,omitempty"`
 	LastReadSeq    int    `json:"last_read_seq,omitempty"`
 	LastPostSeq    int    `json:"last_post_seq,omitempty"`
 	ParentID       string `json:"parent_id,omitempty"`
+	AddedBy        string `json:"added_by,omitempty"`
+	Task           string `json:"task,omitempty"`
+}
+
+// Thread is a named group of members working toward a shared goal, as
+// recorded in an Antigravity swarm plan.
+type Thread struct {
+	ID      string   `json:"id,omitempty"`
+	Title   string   `json:"title,omitempty"`
+	Goal    string   `json:"goal,omitempty"`
+	Status  string   `json:"status,omitempty"`
+	Members []string `json:"members,omitempty"`
 }
 
 // Message is a single board post or inbox message in a swarm.

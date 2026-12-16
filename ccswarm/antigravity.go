@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/ccpaths"
+	"github.com/tmc/cc/cctaskstore"
 )
 
 type agSwarmJSON struct {
@@ -42,6 +44,40 @@ type agMember struct {
 	LastParkBlockedSeq int    `json:"last_park_blocked_seq"`
 	Killed             bool   `json:"killed"`
 	Model              string `json:"model"`
+	Workspace          string `json:"workspace"`
+	AddedBy            string `json:"added_by"`
+}
+
+// agPlan is the coordinator-written plan.json. Current swarms write
+// {goal:{title,line}, tasks:{member:text}, threads:[...]}; older ones
+// write {goal:"text", groups:[...]}.
+type agPlan struct {
+	Goal    json.RawMessage   `json:"goal"`
+	Tasks   map[string]string `json:"tasks"`
+	Threads []agThread        `json:"threads"`
+	Groups  []agThread        `json:"groups"`
+}
+
+type agThread struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Title   string   `json:"title"`
+	Goal    string   `json:"goal"`
+	Status  string   `json:"status"`
+	Tasks   []string `json:"tasks"`
+	Members []string `json:"members"`
+}
+
+// agSubagent is a coordinator's .system_generated/subagents/<conv>.json.
+type agSubagent struct {
+	ConversationID     string `json:"conversationId"`
+	SubagentDescriptor struct {
+		TypeName string `json:"typeName"`
+		Role     string `json:"role"`
+	} `json:"subagentDescriptor"`
+	State          string   `json:"state"`
+	SpawnStepIndex int      `json:"spawnStepIndex"`
+	WorkspaceURIs  []string `json:"workspaceUris"`
 }
 
 type agBoardLine struct {
@@ -169,10 +205,19 @@ func readAntigravityDir(ctx context.Context, dir string, opts Options) (*Swarm, 
 		}
 	}
 
+	var plan agPlan
+	if data, err := os.ReadFile(filepath.Join(swarmDir, "plan.json")); err == nil {
+		// plan.json is written by the coordinator model; an unexpected
+		// shape loses the plan, not the swarm.
+		_ = json.Unmarshal(data, &plan)
+	}
+	subagents := readAntigravitySubagents(filepath.Join(brainDir, ".system_generated", "subagents"))
+
 	roots, _ := antigravityBrainRoots(opts)
 	searchRoots := append([]string{brainRoot}, roots...)
 
 	members := make([]Member, 0, len(mf.Members))
+	var tasks []cctaskstore.TeamTask
 	var coordinatorID, coordinatorPath string
 	for name, m := range mf.Members {
 		sp := resolveAntigravitySession(searchRoots, m.ConversationID)
@@ -189,10 +234,29 @@ func readAntigravityDir(ctx context.Context, dir string, opts Options) (*Swarm, 
 			Model:          model,
 			AppliedModel:   m.AppliedModel,
 			WorkspaceMode:  m.WorkspaceMode,
+			Workspace:      m.Workspace,
 			Phase:          m.Phase,
+			WakeMode:       m.WakeMode,
 			Killed:         m.Killed,
 			LastReadSeq:    m.LastReadSeq,
 			LastPostSeq:    lastPost[name],
+			AddedBy:        m.AddedBy,
+			Task:           plan.Tasks[name],
+		}
+		if sub, ok := subagents[m.ConversationID]; ok {
+			mem.Liveness = strings.ToLower(strings.TrimPrefix(sub.State, "SUBAGENT_STATE_"))
+			mem.ParentID = id
+			if mem.Workspace == "" {
+				mem.Workspace = fileURIsToPaths(sub.WorkspaceURIs)
+			}
+		}
+		if mem.Task != "" {
+			tasks = append(tasks, cctaskstore.TeamTask{
+				ID:      name,
+				Subject: mem.Task,
+				Owner:   name,
+				Status:  strings.ToLower(m.Phase),
+			})
 		}
 		if m.Role == "coordinator" {
 			coordinatorID = m.ConversationID
@@ -215,7 +279,7 @@ func readAntigravityDir(ctx context.Context, dir string, opts Options) (*Swarm, 
 		coordinatorPath = resolveAntigravitySession(searchRoots, coordinatorID)
 	}
 
-	workspace := resolveAntigravityWorkspace(ctx, coordinatorPath, members)
+	sort.Slice(tasks, func(i, j int) bool { return tasks[i].ID < tasks[j].ID })
 
 	return &Swarm{
 		ID:              id,
@@ -223,12 +287,105 @@ func readAntigravityDir(ctx context.Context, dir string, opts Options) (*Swarm, 
 		Backend:         "antigravity",
 		CoordinatorID:   coordinatorID,
 		CoordinatorPath: coordinatorPath,
-		Workspace:       workspace,
+		Workspace:       resolveAntigravityWorkspace(ctx, coordinatorPath, members),
+		Goal:            planGoal(plan.Goal),
+		Threads:         planThreads(plan),
 		CreatedAt:       createdAt,
 		UpdatedAt:       updatedAt,
 		Members:         members,
 		Messages:        msgs,
+		Tasks:           tasks,
 	}, nil
+}
+
+// planGoal renders plan.json's goal, which is either a string or an
+// object with title and line fields.
+func planGoal(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var g struct {
+		Title string `json:"title"`
+		Line  string `json:"line"`
+	}
+	if json.Unmarshal(raw, &g) != nil {
+		return ""
+	}
+	switch {
+	case g.Title != "" && g.Line != "":
+		return g.Title + ": " + g.Line
+	case g.Title != "":
+		return g.Title
+	}
+	return g.Line
+}
+
+// planThreads normalizes plan.json threads and the older groups form.
+func planThreads(p agPlan) []Thread {
+	var out []Thread
+	for _, t := range append(p.Threads, p.Groups...) {
+		title := t.Title
+		if title == "" {
+			title = t.Name
+		}
+		members := t.Tasks
+		if len(members) == 0 {
+			members = t.Members
+		}
+		out = append(out, Thread{
+			ID:      t.ID,
+			Title:   title,
+			Goal:    t.Goal,
+			Status:  t.Status,
+			Members: members,
+		})
+	}
+	return out
+}
+
+func readAntigravitySubagents(dir string) map[string]agSubagent {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	subs := make(map[string]agSubagent, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		var sub agSubagent
+		if json.Unmarshal(data, &sub) != nil {
+			continue
+		}
+		if sub.ConversationID == "" {
+			sub.ConversationID = strings.TrimSuffix(e.Name(), ".json")
+		}
+		subs[sub.ConversationID] = sub
+	}
+	return subs
+}
+
+// fileURIsToPaths converts file:// workspace URIs to a comma-separated
+// path list, matching the members.json workspace field.
+func fileURIsToPaths(uris []string) string {
+	var paths []string
+	for _, u := range uris {
+		if p, ok := strings.CutPrefix(u, "file://"); ok {
+			if unescaped, err := url.PathUnescape(p); err == nil {
+				p = unescaped
+			}
+			paths = append(paths, p)
+		}
+	}
+	return strings.Join(paths, ", ")
 }
 
 func readAntigravityBoard(path string) ([]Message, error) {
@@ -302,20 +459,18 @@ func resolveAntigravitySession(brainRoots []string, convID string) string {
 	return ""
 }
 
+// resolveAntigravityWorkspace returns the coordinator's working directory,
+// falling back to the first member workspace recorded by Antigravity.
 func resolveAntigravityWorkspace(ctx context.Context, coordinatorPath string, members []Member) string {
-	var candidates []string
 	if coordinatorPath != "" {
-		candidates = append(candidates, coordinatorPath)
-	}
-	for _, m := range members {
-		if m.SessionPath != "" && m.SessionPath != coordinatorPath {
-			candidates = append(candidates, m.SessionPath)
+		if sum, err := cc.SummarizeFile(ctx, coordinatorPath); err == nil && sum.CWD != "" {
+			return sum.CWD
 		}
 	}
-	for _, p := range candidates {
-		sum, err := cc.SummarizeFile(ctx, p)
-		if err == nil && sum.CWD != "" {
-			return sum.CWD
+	for _, m := range members {
+		if m.Workspace != "" {
+			ws, _, _ := strings.Cut(m.Workspace, ",")
+			return strings.TrimSpace(ws)
 		}
 	}
 	return ""

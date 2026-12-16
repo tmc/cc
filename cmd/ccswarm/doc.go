@@ -19,7 +19,9 @@
 // # Subcommands
 //
 //   - list: List discovered swarms, newest first.
-//   - show: Display swarm metadata, members, tasks, and message count.
+//   - show: Display swarm metadata, goal, members, threads, tasks, and
+//     message count. A member whose runtime state disagrees with the roster
+//     is shown as STATE/liveness, for example RUNNING/killed.
 //   - board (alias feed): Print board posts or inbox messages, optionally following new posts.
 //   - work: Summarize per-member token usage, tool counts, and files written.
 //   - search: Search swarm titles, workspaces, members, tasks, and messages.

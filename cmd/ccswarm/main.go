@@ -263,6 +263,9 @@ func cmdShow(ctx context.Context, args []string, baseOpts ccswarm.Options, stdou
 	if !s.UpdatedAt.IsZero() {
 		fmt.Fprintf(stdout, "Updated:     %s\n", s.UpdatedAt.Local().Format(time.RFC3339))
 	}
+	if s.Goal != "" {
+		fmt.Fprintf(stdout, "Goal:        %s\n", s.Goal)
+	}
 
 	fmt.Fprintf(stdout, "\nMembers (%d):\n", len(s.Members))
 	if len(s.Members) > 0 {
@@ -274,6 +277,11 @@ func cmdShow(ctx context.Context, args []string, baseOpts ccswarm.Options, stdou
 				state = "killed"
 			} else if state == "" {
 				state = "-"
+			}
+			if (m.Liveness == "killed") != (state == "killed") && m.Liveness != "" {
+				// The runtime's subagent state disagrees with the roster,
+				// e.g. a RUNNING member whose conversation was killed.
+				state += "/" + m.Liveness
 			}
 			model := m.AppliedModel
 			if model == "" {
@@ -291,6 +299,26 @@ func cmdShow(ctx context.Context, args []string, baseOpts ccswarm.Options, stdou
 		}
 		if err := tw.Flush(); err != nil {
 			return err
+		}
+	}
+
+	if len(s.Threads) > 0 {
+		fmt.Fprintf(stdout, "\nThreads (%d):\n", len(s.Threads))
+		for _, t := range s.Threads {
+			label := t.Title
+			if t.ID != "" && t.ID != t.Title {
+				label = t.ID + ": " + t.Title
+			}
+			if t.Status != "" {
+				label += " [" + t.Status + "]"
+			}
+			fmt.Fprintf(stdout, "  %s\n", label)
+			if t.Goal != "" {
+				fmt.Fprintf(stdout, "    goal: %s\n", t.Goal)
+			}
+			if len(t.Members) > 0 {
+				fmt.Fprintf(stdout, "    members: %s\n", strings.Join(t.Members, ", "))
+			}
 		}
 	}
 
