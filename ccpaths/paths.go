@@ -152,6 +152,15 @@ func PiHome() (string, error) {
 // an empty segment, we consume the next segment and prefix it with "."
 // (e.g., "--codex" decodes to "/.codex").
 func DecodeSegments(current string, remaining []string) (string, bool) {
+	d := segmentDecoder{dirs: make(map[string][]string)}
+	return d.decode(current, remaining)
+}
+
+type segmentDecoder struct {
+	dirs map[string][]string
+}
+
+func (d *segmentDecoder) decode(current string, remaining []string) (string, bool) {
 	if len(remaining) == 0 {
 		_, err := os.Stat(current)
 		return current, err == nil
@@ -169,8 +178,10 @@ func DecodeSegments(current string, remaining []string) (string, bool) {
 		rest = rest[1:]
 		for _, sep := range []string{"/", ".", "-"} {
 			candidate := current + sep + dotSeg
-			if result, ok := DecodeSegments(candidate, rest); ok {
-				return result, true
+			if d.viable(candidate) {
+				if result, ok := d.decode(candidate, rest); ok {
+					return result, true
+				}
 			}
 		}
 		return "", false
@@ -180,10 +191,40 @@ func DecodeSegments(current string, remaining []string) (string, bool) {
 	// For each, recurse and return the first result that resolves to a real path.
 	for _, sep := range []string{"/", ".", "-"} {
 		candidate := current + sep + seg
-		if result, ok := DecodeSegments(candidate, rest); ok {
-			return result, true
+		if d.viable(candidate) {
+			if result, ok := d.decode(candidate, rest); ok {
+				return result, true
+			}
 		}
 	}
 
 	return "", false
+}
+
+// viable reports whether path exists or could become an existing path by
+// appending more characters to its final element.
+func (d *segmentDecoder) viable(path string) bool {
+	if _, err := os.Stat(path); err == nil {
+		return true
+	}
+	dir, base := filepath.Split(path)
+	names, ok := d.dirs[dir]
+	if !ok {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			d.dirs[dir] = nil
+			return false
+		}
+		names = make([]string, len(entries))
+		for i, entry := range entries {
+			names[i] = entry.Name()
+		}
+		d.dirs[dir] = names
+	}
+	for _, name := range names {
+		if strings.HasPrefix(name, base) {
+			return true
+		}
+	}
+	return false
 }
