@@ -1,0 +1,5 @@
+{
+  "conversationId": "worker",
+  "spawnStepIndex": 1,
+  "state": "SUBAGENT_STATE_ALIVE"
+}

@@ -137,7 +137,7 @@ func TestReadTranscriptPairsEveryToolResult(t *testing.T) {
 		t.Fatalf("got %d entries, want meta, user, assistant, and two results", len(entries))
 	}
 	uses := entries[2].Message.ToolUses()
-	if len(uses) != 2 || uses[0].Name != "Write" || uses[1].Name != "Bash" {
+	if len(uses) != 2 || uses[0].Name != "Edit" || uses[1].Name != "Bash" {
 		t.Fatalf("tool uses = %#v", uses)
 	}
 	for i, want := range []string{uses[0].ID, uses[1].ID} {
@@ -528,5 +528,39 @@ func TestReadTranscriptModelUsageAndTools(t *testing.T) {
 	tus := asst.Message.ToolUses()
 	if len(tus) != 3 || tus[0].Name != "View" || tus[1].Name != "Write" || tus[2].Name != "Edit" {
 		t.Errorf("ToolUses = %+v, want View, Write, Edit", tus)
+	}
+}
+
+func TestReadStepOutput(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "copy")
+	generated := filepath.Join(dir, ".system_generated")
+	for _, path := range []string{"logs", "steps/12"} {
+		if err := os.MkdirAll(filepath.Join(generated, path), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := filepath.Join(generated, "logs", "transcript_full.jsonl")
+	const input = `{"step_index":8,"source":"MODEL","type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_board","args":{"since":3}}]}
+{"step_index":12,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created At: 2026-12-16T10:01:00Z\nCompleted At: 2026-12-16T10:01:01Z\nThe tool's output was truncated due to being too long. You can find the full output in a file at file:///original/.system_generated/steps/12/output.txt.\n\npreview"}`
+	if err := os.WriteFile(log, []byte(input), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, available := range []bool{false, true} {
+		const body = `{"messages":[],"head":3}`
+		if available {
+			if err := os.WriteFile(filepath.Join(generated, "steps", "12", "output.txt"), []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		entries, err := ReadFile(t.Context(), log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := entries[2].Antigravity
+		got := entries[2].Message.ToolResults()[0].Content
+		if a.OutputRestored != available || !strings.HasPrefix(a.OutputURI, "file:///original/") ||
+			available && got != body || !available && !strings.Contains(got, "preview") {
+			t.Errorf("step = %+v, body = %q, available %t", a, got, available)
+		}
 	}
 }

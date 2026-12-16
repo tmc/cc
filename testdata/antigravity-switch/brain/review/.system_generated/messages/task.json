@@ -1,0 +1,17 @@
+{
+  "id": "task",
+  "recipient": "review",
+  "sender": "review/task-2",
+  "priority": "MESSAGE_PRIORITY_LOW",
+  "timestamp": "2026-12-16T01:00:16Z",
+  "content": "finished",
+  "sourceMetadata": {
+    "tool": {
+      "conversationId": "review",
+      "stepIndex": 2
+    },
+    "stepIndex": 2,
+    "conversationId": "review",
+    "rootConversationId": "lead"
+  }
+}

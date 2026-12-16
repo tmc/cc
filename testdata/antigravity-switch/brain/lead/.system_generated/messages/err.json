@@ -1,0 +1,14 @@
+{
+  "sender": "system",
+  "recipient": "lead",
+  "timestamp": "2026-12-16T01:00:05Z",
+  "content": "Worker failed during execution: RESOURCE_EXHAUSTED (code 429)",
+  "renderDetails": {
+    "messageTitle": "Error from Swarm Worker monitor"
+  },
+  "sourceMetadata": {
+    "conversationId": "worker",
+    "rootConversationId": "lead",
+    "stepIndex": 2
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "id": "wake",
+  "recipient": "review",
+  "sender": "system",
+  "priority": "MESSAGE_PRIORITY_HIGH",
+  "timestamp": "2026-12-16T01:00:13Z",
+  "hideFromUser": true,
+  "content": "[swarm] new board message #2",
+  "deliveryStrategy": "DELIVERY_STRATEGY_QUEUE"
+}

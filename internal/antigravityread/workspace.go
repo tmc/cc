@@ -53,7 +53,7 @@ func recordedWorkspace(sessionDir string) string {
 			return ws
 		}
 	}
-	for member, mm := range loadRosterIndex(brainRoot) {
+	for member, mm := range loadRosterIndex(brainRoot, conv) {
 		if mm.coordinatorDir != m.coordinatorDir || mm.Role == "coordinator" || mm.workspaceMode != "inherit" {
 			continue
 		}

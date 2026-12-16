@@ -36,6 +36,11 @@ func TestSwarmMembership(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, ok := SwarmMembership(filepath.Join(swarmFixture, tt.conv))
+			if ok && got.Names[tt.conv] != tt.want.Name {
+				t.Errorf("roster names = %v", got.Names)
+			}
+			got.Names = nil
+			got.forks = nil
 			got.coordinatorDir, got.workspaceMode = "", ""
 			if ok != tt.wantOK || !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("SwarmMembership(%s) = %+v, %v; want %+v, %v", tt.conv, got, ok, tt.want, tt.wantOK)
