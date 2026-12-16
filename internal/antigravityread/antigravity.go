@@ -221,6 +221,9 @@ func readTranscriptFile(ctx context.Context, path, sessionID, sessionDir string)
 
 	cwd := antigravityWorkspace(sessionDir)
 	if cwd == "" {
+		cwd = recordedWorkspace(sessionDir)
+	}
+	if cwd == "" {
 		cwd = extractFallbackCWD(steps)
 	}
 
@@ -651,6 +654,9 @@ func readLegacySession(ctx context.Context, dir string) ([]ccmodel.Entry, error)
 
 	id := antigravitySessionID(filepath.Base(dir))
 	cwd := antigravityWorkspace(dir)
+	if cwd == "" {
+		cwd = recordedWorkspace(dir)
+	}
 	if cwd == "" {
 		for _, file := range files {
 			if data, err := os.ReadFile(file.path); err == nil {
