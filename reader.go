@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -676,16 +675,15 @@ func readLine(br *bufio.Reader) (line []byte, complete bool, err error) {
 	}
 }
 
-// ReadFileWithSubagents reads a session JSONL file and merges entries from any
-// subagent files found at <path-without-.jsonl>/subagents/agent-*.jsonl.
-// Subagent entries are tagged with AgentID (from the filename) and IsSidechain=true.
+// ReadFileWithSubagents reads a session and merges entries from [ReadSubagents].
+// Subagent entries are tagged with AgentID and IsSidechain=true.
 // The merged result is sorted by timestamp.
 func ReadFileWithSubagents(ctx context.Context, path string) ([]Entry, error) {
 	entries, err := ReadFile(ctx, path)
 	if err != nil {
 		return nil, err
 	}
-	subs, err := ReadSubagents(ctx, path)
+	subs, err := readSubagents(ctx, path, entries)
 	if err != nil {
 		return entries, err
 	}
@@ -696,46 +694,60 @@ func ReadFileWithSubagents(ctx context.Context, path string) ([]Entry, error) {
 	return entries, nil
 }
 
-// ReadSubagents reads entries from subagent files under
-// <path-without-.jsonl>/subagents/agent-*.jsonl. Each entry is tagged with
-// AgentID derived from the filename and IsSidechain=true. Returns a nil slice
-// and nil error if the subagents directory does not exist.
+// ReadSubagents reads direct Antigravity, OpenCode, Gemini CLI and Codex children and
+// Claude subagent and workflow files, excluding compaction agents and
+// inherited history. Each entry is tagged with AgentID and IsSidechain.
+// It returns no entries if there are no child transcripts.
 func ReadSubagents(ctx context.Context, path string) ([]Entry, error) {
+	return readSubagents(ctx, path, nil)
+}
+
+func readSubagents(ctx context.Context, path string, parent []Entry) ([]Entry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !strings.HasSuffix(path, ".jsonl") {
-		return nil, nil
-	}
-	subagentDir := filepath.Join(strings.TrimSuffix(path, ".jsonl"), "subagents")
-	infos, err := os.ReadDir(subagentDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
+	var children []Subagent
+	var err error
+	if antigravityread.IsSessionPath(path) {
+		children, err = antigravitySubagents(ctx, path, parent)
+	} else if opencoderead.IsSessionPath(path) {
+		children, err = openCodeSubagents(ctx, path)
+	} else if geminiread.IsSessionPath(path) {
+		if parent == nil {
+			parent, err = ReadFile(ctx, path)
+			if err != nil {
+				return nil, err
+			}
 		}
+		children, err = geminiSubagents(ctx, path, parent)
+	} else {
+		// Codex rollouts can be copied outside a sessions tree, where
+		// there is no root in which to look for related threads.
+		var meta Entry
+		if filepath.Ext(path) == ".jsonl" {
+			abs, err := filepath.Abs(path)
+			if err != nil {
+				return nil, err
+			}
+			if strings.Contains(filepath.ToSlash(abs), "/sessions/") {
+				meta, err = codexHeader(path)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		if meta.SessionID != "" {
+			children, err = codexSubagents(ctx, path, meta.SessionID)
+		} else {
+			children, err = claudeSubagents(ctx, path, nil, false)
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 	var entries []Entry
-	for _, fi := range infos {
-		name := fi.Name()
-		if fi.IsDir() || !strings.HasPrefix(name, "agent-") || !strings.HasSuffix(name, ".jsonl") {
-			continue
-		}
-		if strings.HasPrefix(name, "agent-acompact") {
-			continue
-		}
-		sub, err := ReadFile(ctx, filepath.Join(subagentDir, name))
-		if err != nil {
-			return entries, fmt.Errorf("read subagent %q: %w", name, err)
-		}
-		agentID := strings.TrimSuffix(strings.TrimPrefix(name, "agent-"), ".jsonl")
-		for i := range sub {
-			if sub[i].AgentID == "" {
-				sub[i].AgentID = agentID
-			}
-			sub[i].IsSidechain = true
-		}
-		entries = append(entries, sub...)
+	for _, child := range children {
+		entries = append(entries, child.Entries...)
 	}
 	return entries, nil
 }

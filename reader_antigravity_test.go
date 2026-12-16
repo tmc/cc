@@ -112,3 +112,56 @@ func TestAntigravityListingRoots(t *testing.T) {
 		})
 	}
 }
+
+func TestAntigravitySubagents(t *testing.T) {
+	const path = "testdata/antigravity-switch/brain/lead"
+	children, err := cc.Subagents(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(children) != 2 || children[0].AgentID != "review" || children[1].AgentID != "worker" {
+		t.Fatalf("got %d children, want review and worker", len(children))
+	}
+	for _, child := range children {
+		for _, e := range child.Entries {
+			if !e.IsSidechain || e.AgentID != child.AgentID || e.SessionID != "ag-"+child.AgentID || e.ParentThreadID != "ag-lead" {
+				t.Fatalf("incorrect linkage: %+v", e)
+			}
+		}
+	}
+	worker := children[1]
+	if sum := cc.Summarize(worker.SourcePath, mustReadAG(t, worker.SourcePath)); sum.Model != "a" || !slices.Equal(sum.ModelHistory, []string{"a", "b", "a"}) {
+		t.Errorf("monitor summary = %+v", sum)
+	}
+	merged, err := cc.ReadFileWithSubagents(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(mustReadAG(t, path)) + len(children[0].Entries) + len(worker.Entries); len(merged) != n {
+		t.Fatalf("merged %d entries, want %d", len(merged), n)
+	}
+	if sum := cc.Summarize(path, merged); sum.AgentName != "" || sum.SessionID != "ag-lead" || !slices.Equal(sum.ModelHistory, []string{"a"}) {
+		t.Errorf("lead summary includes worker models: %+v", sum)
+	}
+	seen := map[string]bool{}
+	for _, e := range merged {
+		if e.Message == nil {
+			continue
+		}
+		for _, b := range e.Message.ToolUses() {
+			if seen[b.ID] {
+				t.Errorf("duplicate tool id %q", b.ID)
+			}
+			seen[b.ID] = true
+		}
+	}
+}
+
+func mustReadAG(t *testing.T, path string) []cc.Entry {
+	t.Helper()
+	entries, err := cc.ReadFile(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entries
+}
