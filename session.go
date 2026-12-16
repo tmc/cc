@@ -15,6 +15,7 @@ type (
 	Attachment          = ccmodel.Attachment
 	Message             = ccmodel.Message
 	ContentBlock        = ccmodel.ContentBlock
+	TextEdit            = ccmodel.TextEdit
 	Usage               = ccmodel.Usage
 	CacheCreationDetail = ccmodel.CacheCreationDetail
 	CompactMetadata     = ccmodel.CompactMetadata
