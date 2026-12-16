@@ -22,6 +22,7 @@ import (
 
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/ccpaths"
+	"github.com/tmc/cc/internal/opencoderead"
 	"github.com/tmc/cc/internal/transcript"
 )
 
@@ -29,10 +30,12 @@ import (
 // Use [Default] to get the values the ccfmt command starts from; the zero
 // value formats nothing.
 type Options struct {
-	Format       string // transcript, text, markdown, json, or jsonl
+	Format       string // transcript, text, markdown, json, jsonl, native, or opencode
 	Width        int    // wrap width for the transcript format; 0 uses $COLUMNS, else 100
 	Title        string // optional document title
 	Meta         bool   // include session metadata and injected preamble messages
+	Subagents    bool   // merge child transcripts in JSON exports
+	KeepNative   bool   // retain the records of one file in JSONL output
 	Timestamps   bool   // include per-entry timestamps
 	MaxBytes     int    // cap on a single text or tool-result block; 0 means unlimited
 	Cleanup      string // preset applied over the rest: none, publish, or digest
@@ -101,7 +104,7 @@ func (f *Formatter) Format(w io.Writer, args []string) error {
 
 	switch f.opts.Format {
 	case "text", "markdown", "md":
-		entries = transcript.FoldScriptErrors(entries)
+		entries = transcript.FoldScriptErrors(transcript.PlaceRequestPrompts(entries))
 	}
 	switch f.opts.Format {
 	case "text":
@@ -121,10 +124,19 @@ func (f *Formatter) Format(w io.Writer, args []string) error {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		return enc.Encode(entries)
+	case "native":
+		return cc.WriteNative(w, entries)
+	case "opencode":
+		return opencoderead.WriteExport(w, entries)
 	case "jsonl":
 		enc := json.NewEncoder(w)
 		for _, e := range entries {
-			if !f.shouldIncludeEntry(e) {
+			// JSONL is a normalized transcript. Keep metadata and control
+			// records unless the caller explicitly requests a filtered view.
+			if (f.opts.Explicit["meta"] || f.opts.Cleanup != "none") && !f.shouldIncludeEntry(e) {
+				continue
+			}
+			if !f.opts.Commentary && isCommentary(e) || f.omitEntryByMode(e) {
 				continue
 			}
 			if err := enc.Encode(e); err != nil {
@@ -138,6 +150,9 @@ func (f *Formatter) Format(w io.Writer, args []string) error {
 }
 
 func (f *Formatter) readEntries(args []string) ([]cc.Entry, string, error) {
+	if f.opts.KeepNative && len(args) != 1 {
+		return nil, "", fmt.Errorf("-keep-native requires one session file")
+	}
 	if len(args) == 0 {
 		entries, err := cc.ReadAll(context.Background(), os.Stdin)
 		return entries, "stdin", err
@@ -157,7 +172,14 @@ func (f *Formatter) readEntries(args []string) ([]cc.Entry, string, error) {
 
 	var all []cc.Entry
 	for _, path := range files {
-		entries, err := cc.ReadFileWithSubagents(context.Background(), path)
+		read := cc.ReadFileWithSubagents
+		if (f.opts.Format == "json" || f.opts.Format == "jsonl" || f.opts.Format == "opencode" || f.opts.Format == "native") && !f.opts.Subagents {
+			read = cc.ReadFile
+		}
+		if f.opts.KeepNative {
+			read = cc.ReadFileWithNative
+		}
+		entries, err := read(context.Background(), path)
 		if err != nil {
 			return nil, "", err
 		}
@@ -427,7 +449,7 @@ func (f *Formatter) shouldIncludeEntry(e cc.Entry) bool {
 		}
 		return !f.omitEntryByMode(e)
 	}
-	if e.IsMeta {
+	if e.IsMeta && e.Subtype != "model_switch" && e.Subtype != "quota_warning" {
 		return false
 	}
 	if e.Type == "system" && e.Subtype == "session_meta" {
@@ -499,6 +521,9 @@ func entryContext(e cc.Entry) string {
 	if e.Phase != "" {
 		parts = append(parts, e.Phase)
 	}
+	if e.Message != nil && e.Message.Role == "assistant" && e.Message.Model != "" && e.Message.Model != "<synthetic>" && !e.IsAPIErrorMessage {
+		parts = append(parts, e.Message.Model)
+	}
 	if actor := entryActor(e); actor != "" {
 		parts = append(parts, actor)
 	}
@@ -521,6 +546,12 @@ func entryActor(e cc.Entry) string {
 }
 
 func (f *Formatter) entryBody(e cc.Entry) string {
+	if e.Subtype == "model_switch" && e.TurnModel != "" {
+		return "Model notice for " + e.TurnModel
+	}
+	if e.Subtype == "quota_warning" && e.Antigravity != nil {
+		return fmt.Sprintf("Low quota for %s (%s remaining, resets %s)", e.TurnModel, e.Antigravity.QuotaRemaining, e.Antigravity.QuotaResets)
+	}
 	if e.Attachment != nil {
 		return attachmentText(e.Attachment)
 	}
@@ -606,9 +637,10 @@ func (f *Formatter) omitEntryByMode(e cc.Entry) bool {
 
 func (f *Formatter) toolCommand(block cc.ContentBlock) string {
 	var input struct {
-		Cmd     string `json:"cmd"`
-		Command string `json:"command"`
-		Query   string `json:"query"`
+		Cmd         string `json:"cmd"`
+		Command     string `json:"command"`
+		CommandLine string `json:"CommandLine"`
+		Query       string `json:"query"`
 	}
 	if err := json.Unmarshal(block.Input, &input); err != nil {
 		return ""
@@ -618,6 +650,8 @@ func (f *Formatter) toolCommand(block cc.ContentBlock) string {
 		return f.redactText(strings.TrimSpace(input.Cmd))
 	case strings.TrimSpace(input.Command) != "":
 		return f.redactText(strings.TrimSpace(input.Command))
+	case strings.TrimSpace(input.CommandLine) != "":
+		return f.redactText(strings.TrimSpace(input.CommandLine))
 	case strings.TrimSpace(input.Query) != "":
 		return f.redactText(strings.TrimSpace(input.Query))
 	default:
@@ -949,6 +983,10 @@ func (f *Formatter) applyCleanupPreset() {
 }
 
 func (f *Formatter) validateModes() error {
+	if f.opts.KeepNative && (f.opts.Format != "jsonl" || f.opts.Subagents || f.opts.Cleanup != "none" ||
+		f.opts.Explicit["meta"] || !f.opts.Commentary || f.opts.Tools != "full" || f.opts.ToolResults != "full") {
+		return fmt.Errorf("-keep-native requires unfiltered JSONL output")
+	}
 	if err := validateChoice("cleanup", f.opts.Cleanup, "none", "publish", "digest"); err != nil {
 		return err
 	}

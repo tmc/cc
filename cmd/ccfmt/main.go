@@ -11,10 +11,12 @@ import (
 
 func main() {
 	opts := ccfmt.Default()
-	flag.StringVar(&opts.Format, "format", opts.Format, "Output format: transcript, text, markdown, json, jsonl, turns")
+	flag.StringVar(&opts.Format, "format", opts.Format, "Output format: transcript, text, markdown, json, jsonl, native, opencode, turns")
 	flag.IntVar(&opts.Width, "width", opts.Width, "Wrap width for -format transcript (0 uses $COLUMNS, else 100)")
 	flag.StringVar(&opts.Title, "title", opts.Title, "Optional document title")
 	flag.BoolVar(&opts.Meta, "meta", opts.Meta, "Include session metadata and injected preamble messages")
+	flag.BoolVar(&opts.KeepNative, "keep-native", false, "Retain raw records in one unfiltered JSONL export")
+	flag.BoolVar(&opts.Subagents, "subagents", opts.Subagents, "Merge child transcripts in JSON and JSONL exports")
 	flag.BoolVar(&opts.Timestamps, "timestamps", opts.Timestamps, "Include timestamps in formatted output")
 	flag.IntVar(&opts.MaxBytes, "max-bytes", opts.MaxBytes, "Maximum bytes to include from a single text or tool-result block; 0 means unlimited")
 	flag.StringVar(&opts.Cleanup, "cleanup", opts.Cleanup, "Cleanup preset: none, publish, digest")

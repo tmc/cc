@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 
@@ -14,14 +13,15 @@ import (
 )
 
 var (
-	typeFlag      = flag.String("type", "", "Filter by entry type (user, assistant, system, summary, progress)")
-	roleFlag      = flag.String("role", "", "Filter by message role (user, assistant, developer)")
-	toolFlag      = flag.String("tool", "", "Filter tool_use blocks by tool name")
-	textFlag      = flag.Bool("text", false, "Output only text content (no JSON)")
-	toolNamesFlag = flag.Bool("tool-names", false, "Output only tool names used")
-	formatFlag    = flag.String("format", "", "Output format: json, jsonl, text (default: auto)")
-	grepFlag      = flag.String("grep", "", "Filter entries containing substring")
-	countFlag     = flag.Bool("c", false, "Output count of matching entries")
+	keepNativeFlag = flag.Bool("keep-native", false, "Retain original JSON records for ccfmt -format native")
+	typeFlag       = flag.String("type", "", "Filter by entry type (user, assistant, system, summary, progress)")
+	roleFlag       = flag.String("role", "", "Filter by message role (user, assistant, developer)")
+	toolFlag       = flag.String("tool", "", "Filter tool_use blocks by tool name")
+	textFlag       = flag.Bool("text", false, "Output only text content (no JSON)")
+	toolNamesFlag  = flag.Bool("tool-names", false, "Output only tool names used")
+	formatFlag     = flag.String("format", "", "Output format: json, jsonl, text (default: auto)")
+	grepFlag       = flag.String("grep", "", "Filter entries containing substring")
+	countFlag      = flag.Bool("c", false, "Output count of matching entries")
 )
 
 func main() {
@@ -33,6 +33,31 @@ func main() {
 }
 
 func run() error {
+	switch *formatFlag {
+	case "", "json", "jsonl":
+	case "text":
+		*textFlag = true
+	default:
+		return fmt.Errorf("unknown format %q", *formatFlag)
+	}
+	if *keepNativeFlag {
+		if flag.NArg() != 1 || *textFlag || *toolNamesFlag || *countFlag || *formatFlag == "json" ||
+			*typeFlag != "" || *roleFlag != "" || *toolFlag != "" || *grepFlag != "" {
+			return fmt.Errorf("-keep-native requires one file and unfiltered JSONL output")
+		}
+		entries, err := cc.ReadFileWithNative(context.Background(), flag.Arg(0))
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		for _, e := range entries {
+			if err := enc.Encode(e); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
 	readers, closers, err := sessionargs.Open(context.Background(), flag.Args(), "")
 	if err != nil {
 		return err
@@ -45,28 +70,13 @@ func run() error {
 
 	var count int
 	for _, r := range readers {
-		if f, ok := r.(*os.File); ok && f != os.Stdin {
-			entries, err := cc.ReadFile(context.Background(), f.Name())
-			if err != nil {
-				return err
-			}
-			for _, e := range entries {
-				if !match(e) {
-					continue
-				}
-				count++
-				if *countFlag {
-					continue
-				}
-				if err := output(e); err != nil {
-					return err
-				}
-			}
-			continue
+		// A later usage record can complete an earlier assistant message.
+		// Resolve these associations before serializing either input form.
+		entries, err := sessionargs.ReadAll(context.Background(), r)
+		if err != nil {
+			return err
 		}
-		rd := cc.NewReader(context.Background(), r)
-		for rd.Next() {
-			e := rd.Entry()
+		for _, e := range entries {
 			if !match(e) {
 				continue
 			}
@@ -78,12 +88,6 @@ func run() error {
 				return err
 			}
 		}
-		if rd.Err() != nil {
-			return rd.Err()
-		}
-		if c, ok := r.(io.Closer); ok && c != os.Stdin {
-			c.Close()
-		}
 	}
 
 	if *countFlag {
@@ -94,6 +98,11 @@ func run() error {
 
 func match(e cc.Entry) bool {
 	if *typeFlag != "" && e.Type != *typeFlag {
+		return false
+	}
+	// Claude replay blobs copy previous messages. Retain the blobs for
+	// JSON export, but don't report them as new tool calls or dialogue.
+	if e.Type == "api-request-blob" && *typeFlag == "" && (*roleFlag != "" || *toolFlag != "" || *textFlag || *toolNamesFlag) {
 		return false
 	}
 	if *roleFlag != "" {
