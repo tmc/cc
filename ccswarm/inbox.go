@@ -23,6 +23,7 @@ import (
 type Delivery struct {
 	ID               string          `json:"id,omitempty"`
 	Sender           string          `json:"sender"`
+	Model            string          `json:"model,omitempty"` // the sending response, when matched
 	Recipient        string          `json:"recipient"`
 	Priority         string          `json:"priority,omitempty"`
 	Timestamp        time.Time       `json:"timestamp,omitzero"`
@@ -52,6 +53,8 @@ type Delivery struct {
 	Tool           string    `json:"tool,omitempty"`
 	ToolCallID     string    `json:"tool_call_id,omitempty"`
 	ToolStep       *int      `json:"tool_step,omitempty"`
+	ToolUseID      string    `json:"tool_use_id,omitempty"`
+	SendStep       *int      `json:"send_step,omitempty"`
 	RecipientStep  *int      `json:"recipient_step,omitempty"`
 	CandidateSteps []int     `json:"candidate_steps,omitempty"` // possible receipts when no unique pairing exists
 }
@@ -232,6 +235,51 @@ func (m *Delivery) describe(names map[string]string) {
 				m.Kind, m.BoardSeq = "brief", seq
 			}
 		}
+	}
+}
+
+// A direct message appears in the sender's transcript, the recipient's
+// inbox and a system step in the recipient's transcript. The tool step
+// recorded in the inbox is the result, not the planner step that sent it.
+// The outer source step may refer to an entirely different conversation.
+func (s *Swarm) linkSends() {
+	type key struct {
+		from, to string
+		step     int
+	}
+	byResult := make(map[key]*Delivery)
+	for i := range s.Inbox {
+		d := &s.Inbox[i]
+		if (d.Kind == "direct" || d.Kind == "invocation") && d.ToolStep != nil && !d.Inherited {
+			k := key{d.Sender, d.Recipient, *d.ToolStep}
+			if _, seen := byResult[k]; seen {
+				byResult[k] = nil
+			} else {
+				byResult[k] = d
+			}
+		}
+	}
+	names := make(map[string]string)
+	for m := range s.Participants() {
+		names[m.ConversationID] = m.Name
+	}
+	for i := range s.Activity {
+		a := &s.Activity[i]
+		if a.Tool != "send_message" && a.Tool != "invoke_subagent" {
+			continue
+		}
+		if to := names[a.Recipient]; to != "" {
+			a.To = to
+		}
+		if a.ResultStep == nil || a.Tool == "send_message" && !a.Sent {
+			continue
+		}
+		d := byResult[key{a.ConversationID, a.Recipient, *a.ResultStep}]
+		if d == nil || d.Tool != a.Tool || d.Content != a.Text {
+			continue
+		}
+		a.MessageID, a.ToolCallID, a.RecipientStep = d.ID, d.ToolCallID, d.RecipientStep
+		d.SendStep, d.ToolUseID, d.Model = &a.Step, a.ToolUseID, a.Model
 	}
 }
 

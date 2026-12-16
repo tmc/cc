@@ -34,6 +34,7 @@ type Swarm struct {
 	Messages        []Message              `json:"messages,omitempty"`
 	BoardHead       int                    `json:"board_head,omitempty"`
 	Inbox           []Delivery             `json:"inbox,omitempty"`
+	Activity        []Action               `json:"activity,omitempty"`
 	Tasks           []cctaskstore.TeamTask `json:"tasks,omitempty"`
 	ModelEvents     []ModelEvent           `json:"model_events,omitempty"`
 }
@@ -102,21 +103,29 @@ type Message struct {
 	Kind      string    `json:"kind,omitempty"`
 	Time      time.Time `json:"time,omitempty"`
 	RequestID string    `json:"request_id,omitempty"`
-	To        string    `json:"to,omitempty"`
-	ID        string    `json:"id,omitempty"`
-	Read      *bool     `json:"read,omitempty"`
-	Summary   string    `json:"summary,omitempty"`
-	Color     string    `json:"color,omitempty"`
-	Version   int       `json:"msgV,omitempty"`
-	Mentions  []string  `json:"mentions,omitempty"`
-	Tags      []string  `json:"tags,omitempty"`
-	SeqTags   []int     `json:"seq_tags,omitempty"` // #N in the text, independent of Seq
+	// A matched post or assignment carries the author's actual response
+	// model and native steps. The roster can change after publication.
+	MatchedBy  string   `json:"matched_by,omitempty"` // sequence, brief or text
+	Model      string   `json:"model,omitempty"`
+	Step       *int     `json:"step,omitempty"`
+	ResultStep *int     `json:"result_step,omitempty"`
+	ToolUseID  string   `json:"tool_use_id,omitempty"`
+	To         string   `json:"to,omitempty"`
+	ID         string   `json:"id,omitempty"`
+	Read       *bool    `json:"read,omitempty"`
+	Summary    string   `json:"summary,omitempty"`
+	Color      string   `json:"color,omitempty"`
+	Version    int      `json:"msgV,omitempty"`
+	Mentions   []string `json:"mentions,omitempty"`
+	Tags       []string `json:"tags,omitempty"`
+	SeqTags    []int    `json:"seq_tags,omitempty"` // #N in the text, independent of Seq
 }
 
 // Options configures swarm discovery and reading.
 type Options struct {
 	Models          bool // include member model runs and switch events in Read
 	Inbox           bool // include deliveries to individual members in Read
+	Activity        bool // include board, status, plan and direct message actions in Read
 	Since           time.Time
 	Backend         string // "", "antigravity", or "claude"
 	Dir             string // explicit swarm/brain/team directory
@@ -197,12 +206,13 @@ func Read(ctx context.Context, target string, opts Options) (*Swarm, error) {
 			return nil, err
 		}
 	}
-	if opts.Inbox {
+	if opts.Inbox || opts.Activity && s.Backend == "antigravity" {
+		opts.Inbox = true
 		if err := s.readInbox(ctx); err != nil {
 			return nil, err
 		}
 	}
-	if opts.Models {
+	if opts.Models || opts.Activity && s.Backend == "antigravity" {
 		if err := s.readTranscripts(ctx, opts); err != nil {
 			return nil, err
 		}

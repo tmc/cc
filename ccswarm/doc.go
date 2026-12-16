@@ -20,4 +20,8 @@
 // observed response. A roster can still show a model a worker has left.
 //
 // [Options.Inbox] includes deliveries and read state. [Options.Activity]
+// adds per-member board operations, status snapshots, and message links.
+// A read with a nonzero head may return an empty sequence list. A nil
+// list means the result did not provide one. A [Delivery] can refer to
+// a board post without creating another post.
 package ccswarm

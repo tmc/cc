@@ -79,6 +79,12 @@ func (s *Swarm) readTranscripts(ctx context.Context, opts Options) error {
 			entries = cc.OwnEntries(entries)
 			m.InheritedSteps = n - len(entries)
 		}
+		if opts.Activity {
+			s.Activity = append(s.Activity, actionsFor(m, entries)...)
+		}
+		if !opts.Models {
+			continue
+		}
 		m.ModelRuns = ccusage.ModelRuns(s.Backend, entries)
 		if s.Backend == "antigravity" {
 			calls := switchCalls(m.ConversationID, entries)
@@ -92,7 +98,12 @@ func (s *Swarm) readTranscripts(ctx context.Context, opts Options) error {
 		}
 		s.ModelEvents = append(s.ModelEvents, modelResponses(m, entries)...)
 	}
-	if s.Backend == "antigravity" {
+	sort.SliceStable(s.Activity, func(i, j int) bool { return s.Activity[i].Time.Before(s.Activity[j].Time) })
+	if opts.Activity {
+		s.linkSends()
+		s.linkBoard()
+	}
+	if opts.Models && s.Backend == "antigravity" {
 		inbox := s.Inbox
 		if !opts.Inbox {
 			var err error
