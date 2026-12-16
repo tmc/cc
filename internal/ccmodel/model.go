@@ -19,19 +19,31 @@ import (
 // so the scanner buffer grows up to MaxLineSize.
 const (
 	InitialBufferSize = 256 * 1024
-	MaxLineSize       = 10 * 1024 * 1024
+	// A single pi thinking block with its signature can exceed 30 MB.
+	MaxLineSize = 64 << 20
 )
 
-// Entry is a single line in a Claude Code JSONL session file.
+// NativeRecords holds the input records consumed while producing an entry.
+// A single entry can account for several rows or none. Index and Count
+// refer to the normalized entries, in file order.
+type NativeRecords struct {
+	Harness string            `json:"harness"`
+	Index   int               `json:"index"`
+	Count   int               `json:"count"`
+	Rows    []json.RawMessage `json:"rows,omitempty"`
+}
+
+// Entry is a normalized session record.
 type Entry struct {
-	Type       string    `json:"type"`
-	SessionID  string    `json:"sessionId,omitempty"`
-	UUID       string    `json:"uuid,omitempty"`
-	Timestamp  time.Time `json:"timestamp,omitzero"`
-	Origin     string    `json:"origin,omitempty"`
-	Originator string    `json:"originator,omitempty"`
-	Source     string    `json:"source,omitempty"`
-	Phase      string    `json:"phase,omitempty"`
+	Type       string          `json:"type"`
+	SessionID  string          `json:"sessionId,omitempty"`
+	UUID       string          `json:"uuid,omitempty"`
+	Timestamp  time.Time       `json:"timestamp,omitzero"`
+	Origin     string          `json:"origin,omitempty"`
+	OriginData json.RawMessage `json:"originData,omitempty"` // structured Claude origin, including producer and runId
+	Originator string          `json:"originator,omitempty"`
+	Source     string          `json:"source,omitempty"`
+	Phase      string          `json:"phase,omitempty"`
 
 	// Session links emitted by Claude Code.
 	BridgeSessionID string `json:"bridgeSessionId,omitempty"`
@@ -43,15 +55,16 @@ type Entry struct {
 	Title           string `json:"title,omitempty"`
 
 	// User/assistant message fields.
-	ParentUUID  string   `json:"parentUuid,omitempty"`
-	LeafUUID    string   `json:"leafUuid,omitempty"`
-	IsSidechain bool     `json:"isSidechain,omitempty"`
-	UserType    string   `json:"userType,omitempty"`
-	CWD         string   `json:"cwd,omitempty"`
-	Version     string   `json:"version,omitempty"`
-	GitBranch   string   `json:"gitBranch,omitempty"`
-	Slug        string   `json:"slug,omitempty"`
-	Message     *Message `json:"message,omitempty"`
+	ParentUUID      string   `json:"parentUuid,omitempty"`
+	ParentToolUseID string   `json:"parentToolUseId,omitempty"` // enclosing Claude SDK agent call
+	LeafUUID        string   `json:"leafUuid,omitempty"`
+	IsSidechain     bool     `json:"isSidechain,omitempty"`
+	UserType        string   `json:"userType,omitempty"`
+	CWD             string   `json:"cwd,omitempty"`
+	Version         string   `json:"version,omitempty"`
+	GitBranch       string   `json:"gitBranch,omitempty"`
+	Slug            string   `json:"slug,omitempty"`
+	Message         *Message `json:"message,omitempty"`
 
 	// Less-common JSONL fields preserved for callers that need request and
 	// entry-linkage details beyond the normalized Message.
@@ -62,27 +75,38 @@ type Entry struct {
 	RateLimits              *RateLimits     `json:"rateLimits,omitempty"`
 	Usage                   *Usage          `json:"usage,omitempty"`
 
+	// Antigravity identifies the native step, including failures, media
+	// references and any fields still truncated in a compact transcript.
+	Antigravity *AntigravityStep `json:"antigravity,omitempty"`
+
 	// Request records. An api-request-blob entry stores one message sent to
 	// the API under its content Hash; an api-request entry lists, in Tail,
 	// the hashes of the messages it appended to the conversation.
 	Hash string   `json:"hash,omitempty"`
-	Tail []string `json:"tail,omitempty"`
+	Tail []string `json:"tail,omitzero"`
 
-	// TurnModel is the model a harness announces for a whole turn rather than
-	// per message (a Codex turn_context line). Readers stamp it onto the
-	// assistant messages of that turn, which is where callers should read it;
-	// it is not serialized.
-	TurnModel string `json:"-"`
+	// Claude Code can request a different model from the one that answered.
+	// The response model is in Message.Model.
+	RequestedModel string `json:"requestedModel,omitempty"`
+	AdvisorModel   string `json:"advisorModel,omitempty"`
+	Effort         string `json:"effort,omitempty"`
+	PerTurnEffort  string `json:"perTurnEffort,omitempty"`
+	RequestRef     string `json:"requestRef,omitempty"`
+	APIBlockIndex  *int   `json:"apiBlockIndex,omitempty"`
 
-	// UsageTotal is the session-to-date running total that accompanies Usage
-	// in harnesses reporting a counter rather than a per-request delta (Codex
-	// token_count events). Readers use it to tell a re-emitted counter from a
-	// new request: two events with equal UsageTotal describe the same tokens
-	// twice. It is never present in Claude Code JSONL and is not serialized.
-	UsageTotal *Usage `json:"-"`
+	// TurnModel is an announced model (Codex turn_context or Antigravity
+	// model_switch). An announcement alone is not an assistant response.
+	TurnModel string `json:"turnModel,omitempty"`
+
+	// UsageTotal is a cumulative counter. Codex token_count events
+	// include the session total to distinguish a repeated update.
+	// Gemini stream results include the total for one invocation
+	// without per-request Usage.
+	UsageTotal *Usage `json:"usageTotal,omitempty"`
 
 	// Custom title set via /rename command.
 	CustomTitle string `json:"customTitle,omitempty"`
+	AITitle     string `json:"aiTitle,omitempty"`
 
 	// Subtype distinguishes entry variants (e.g. "compact_boundary").
 	Subtype string `json:"subtype,omitempty"`
@@ -118,24 +142,33 @@ type Entry struct {
 	// (source.subagent.thread_spawn). ParentThreadID is the spawning session's
 	// id; AgentNickname and AgentRole describe the spawned agent.
 	ParentThreadID string `json:"parentThreadId,omitempty"`
+	RootSessionID  string `json:"rootSessionId,omitempty"` // Codex session_id shared across threads
+	ThreadSource   string `json:"threadSource,omitempty"`
 	AgentNickname  string `json:"agentNickname,omitempty"`
 	AgentRole      string `json:"agentRole,omitempty"`
 
-	// ForkedFromID is the session a codex rollout was forked from, set on the
+	// ForkedFromID is the session a Codex or Antigravity trace was forked from, set on the
 	// fork's own session_meta. A fork's file opens with a verbatim copy of the
 	// ancestor's transcript, so readers that count requests must not count the
 	// copied prefix twice.
 	ForkedFromID string `json:"forkedFromId,omitempty"`
+	Inherited    bool   `json:"inherited,omitempty"` // copied prefix from a parent conversation
 
 	// Permission mode for the turn (e.g. "plan", "default").
 	PermissionMode string `json:"permissionMode,omitempty"`
 
 	// Progress fields.
-	Operation  string          `json:"operation,omitempty"` // queue-operation variant (enqueue, dequeue, remove, popAll).
-	Content    string          `json:"content,omitempty"`
-	Level      string          `json:"level,omitempty"`
-	DurationMs int             `json:"durationMs,omitempty"` // turn_duration system entries
-	Data       json.RawMessage `json:"data,omitempty"`
+	Operation  string `json:"operation,omitempty"` // queue-operation variant (enqueue, dequeue, remove, popAll).
+	Content    string `json:"content,omitempty"`
+	Level      string `json:"level,omitempty"`
+	DurationMs int    `json:"durationMs,omitempty"` // turn_duration system entries
+	// Data holds a native progress payload or a harness-specific control
+	// record, including request details with no counterpart in Message.
+	Data json.RawMessage `json:"data,omitempty"`
+
+	// Native is present only when the reader was asked to retain source
+	// records that would otherwise be lost during normalization.
+	Native *NativeRecords `json:"nativeRecords,omitempty"`
 
 	// Tool result fields.
 	ToolUseResult *ToolUseResult `json:"toolUseResult,omitempty"`
@@ -149,6 +182,34 @@ type Entry struct {
 	// "task_reminder", "command_permissions", "deferred_tools_delta",
 	// "edited_text_file", "queued_command".
 	Attachment *Attachment `json:"attachment,omitempty"`
+}
+
+// AntigravityStep records the native identity and outcome of a log step.
+// StepIndex can skip numbers or repeat. Entries remain in file order.
+type AntigravityStep struct {
+	CompactOnly       bool            `json:"compact_only,omitempty"` // worker step recovered from the compact transcript
+	StepIndex         int             `json:"step_index"`
+	Type              string          `json:"type"`
+	Source            string          `json:"source,omitempty"`
+	Status            string          `json:"status,omitempty"`
+	Error             string          `json:"error,omitempty"`
+	ErrorCode         int             `json:"error_code,omitempty"`
+	ExitCode          *int            `json:"exit_code,omitempty"`
+	Media             json.RawMessage `json:"media,omitempty"`
+	OutputURI         string          `json:"output_uri,omitempty"`          // native reference to steps/<index>/output.txt
+	RestoredMessageID string          `json:"restored_message_id,omitempty"` // inbox source for a truncated system receipt
+	OutputRestored    bool            `json:"output_restored,omitempty"`
+	TruncatedFields   []string        `json:"truncated_fields,omitempty"`
+
+	// The system can report a board position, quota warning, or inbox
+	// delivery without a tool call. The original text remains in Entry.Content.
+	BoardHead      *int      `json:"board_head,omitempty"`
+	LastReadSeq    *int      `json:"last_read_seq,omitempty"`
+	QuotaRemaining string    `json:"quota_remaining,omitempty"`
+	QuotaResets    string    `json:"quota_resets,omitempty"`
+	Sender         string    `json:"sender,omitempty"`
+	Priority       string    `json:"priority,omitempty"`
+	SentAt         time.Time `json:"sent_at,omitzero"`
 }
 
 // Attachment is a CLI-emitted event payload attached to an entry.
@@ -207,6 +268,7 @@ func (a Attachment) MarshalJSON() ([]byte, error) {
 // Message is the core message object with role and content.
 type Message struct {
 	ID         string          `json:"id,omitempty"`
+	RequestID  string          `json:"request_id,omitempty"` // Codex response ID, distinct from a tool call ID
 	Role       string          `json:"role"`
 	Content    json.RawMessage `json:"content"`
 	Model      string          `json:"model,omitempty"`
@@ -216,6 +278,7 @@ type Message struct {
 
 // ContentBlock is a single block within a message's content array.
 type ContentBlock struct {
+	AgentID   string          `json:"agentId,omitempty"` // child session of a delegated tool call or result
 	Type      string          `json:"type"`
 	Text      string          `json:"text,omitempty"`
 	Thinking  string          `json:"thinking,omitempty"`
@@ -225,6 +288,7 @@ type ContentBlock struct {
 	ToolUseID string          `json:"tool_use_id,omitempty"`
 	Content   string          `json:"content,omitempty"`
 	IsError   bool            `json:"is_error,omitempty"`
+	Status    string          `json:"status,omitempty"` // native tool status, when recorded
 	Path      string          `json:"path,omitempty"`
 	FilePath  string          `json:"file_path,omitempty"`
 	ImageURL  string          `json:"image_url,omitempty"`
@@ -266,6 +330,18 @@ func (b *ContentBlock) UnmarshalJSON(data []byte) error {
 		b.Content = ExtractAnyText(raw)
 	}
 	return nil
+}
+
+// MarshalJSON keeps nested tool results structured.
+func (b ContentBlock) MarshalJSON() ([]byte, error) {
+	type block ContentBlock
+	if len(b.ContentRaw) == 0 {
+		return json.Marshal(block(b))
+	}
+	return json.Marshal(struct {
+		block
+		Content json.RawMessage `json:"content"`
+	}{block(b), b.ContentRaw})
 }
 
 // Usage holds token usage information for one model request, in the Anthropic
@@ -324,6 +400,9 @@ type ToolUseResult struct {
 	// string rather than an object, which it does for tool errors and user
 	// rejections ("User rejected tool use").
 	Text string `json:"-"`
+	// Raw retains tool-specific objects that do not fit the common fields.
+	Raw  json.RawMessage `json:"-"`
+	form byte            // '"' for a bare string, '[' for a content-block array
 
 	Stdout   string      `json:"stdout,omitempty"`
 	Stderr   string      `json:"stderr,omitempty"`
@@ -347,16 +426,21 @@ type ToolUseResult struct {
 	// Search fields.
 	NumMatches int      `json:"numMatches,omitempty"`
 	NumFiles   int      `json:"numFiles,omitempty"`
-	Filenames  []string `json:"filenames,omitempty"`
+	Filenames  []string `json:"filenames,omitzero"`
 
 	// AskUserQuestion fields: the questions asked and the user's answers,
 	// keyed by question text.
-	Questions []AskedQuestion   `json:"questions,omitempty"`
-	Answers   map[string]string `json:"answers,omitempty"`
+	Questions              []AskedQuestion   `json:"questions,omitzero"`
+	Answers                map[string]string `json:"answers,omitzero"`
+	Annotations            json.RawMessage   `json:"annotations,omitempty"`
+	Response               json.RawMessage   `json:"response,omitempty"`
+	AFKTimeoutMs           *int              `json:"afkTimeoutMs,omitempty"`
+	Plan                   json.RawMessage   `json:"plan,omitempty"`
+	AwaitingLeaderApproval bool              `json:"awaitingLeaderApproval,omitempty"`
 
 	// Task fields.
 	Task   *TaskResult   `json:"task,omitempty"`
-	Tasks  []TaskSummary `json:"tasks,omitempty"`
+	Tasks  []TaskSummary `json:"tasks,omitzero"`
 	TaskID string        `json:"taskId,omitempty"`
 
 	// Workflow fields returned by Claude Code's Workflow tool.
@@ -391,18 +475,40 @@ func (t *ToolUseResult) UnmarshalJSON(data []byte) error {
 	}
 	switch trimmed[0] {
 	case '"':
+		t.form = '"'
 		return json.Unmarshal(trimmed, &t.Text)
 	case '[':
+		t.form = '['
 		t.Content = append(t.Content[:0], trimmed...)
 		return nil
 	}
 	type alias ToolUseResult
 	var v alias
 	if err := json.Unmarshal(trimmed, &v); err != nil {
-		return err
+		// Tool-specific objects can reuse a common key with a different
+		// type (for example, an artifact's "type" can be an object).
+		// Keep the fields that decoded and the complete original result.
+		if _, ok := err.(*json.UnmarshalTypeError); !ok || trimmed[0] != '{' {
+			return err
+		}
+		v.Raw = bytes.Clone(trimmed)
 	}
 	*t = ToolUseResult(v)
 	return nil
+}
+
+// MarshalJSON preserves the form of the tool result on disk.
+func (t ToolUseResult) MarshalJSON() ([]byte, error) {
+	switch {
+	case len(t.Raw) != 0:
+		return t.Raw, nil
+	case t.form == '"' || t.Text != "":
+		return json.Marshal(t.Text)
+	case t.form == '[':
+		return t.Content, nil
+	}
+	type result ToolUseResult
+	return json.Marshal(result(t))
 }
 
 // Output returns the text output recorded in t: the bare-string result, the
@@ -434,8 +540,9 @@ type FileResult struct {
 // AskedQuestion is one question from an AskUserQuestion invocation,
 // preserving the order questions were asked in.
 type AskedQuestion struct {
-	Question string `json:"question,omitempty"`
-	Header   string `json:"header,omitempty"`
+	Question string          `json:"question,omitempty"`
+	Header   string          `json:"header,omitempty"`
+	Options  json.RawMessage `json:"options,omitempty"`
 }
 
 // TaskResult holds task tool results.
@@ -455,7 +562,7 @@ type TaskSummary struct {
 	ID        string   `json:"id,omitempty"`
 	Subject   string   `json:"subject,omitempty"`
 	Status    string   `json:"status,omitempty"`
-	BlockedBy []string `json:"blockedBy,omitempty"`
+	BlockedBy []string `json:"blockedBy,omitzero"`
 }
 
 // RateLimits is a Codex rate-limit sample. Either window may be absent.

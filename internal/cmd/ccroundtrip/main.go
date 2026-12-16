@@ -283,7 +283,7 @@ func equalValue(a, b reflect.Value) bool {
 		}
 		return true
 	default:
-		return reflect.DeepEqual(a.Interface(), b.Interface())
+		return a.Equal(b)
 	}
 }
 
