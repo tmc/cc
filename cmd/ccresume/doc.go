@@ -4,7 +4,9 @@
 // clipboard if -clip is set), groups results by git worktree, and prints the
 // resume command for the best match (e.g. claude -r <id>, or the agent-specific
 // form for codex, gemini, opencode, pi, and antigravity sessions). With -l the
-// resume is launched directly. Sessions for the current worktree are prioritized.
+// resume is launched directly. The default sort ranks an exact session ID
+// or path ahead of mentions in other sessions.
+// This includes an OpenCode database selector such as opencode.db#ses_ID.
 //
 // Matching ignores case everywhere: the query, the -has, -cmd, -result, and
 // -wrote filters, and the occurrence counts behind -info. A query is recalled
@@ -48,7 +50,7 @@
 //	-l           Launch claude instead of printing the resume command.
 //	-since dur   Only consider sessions modified within this duration (default 7d;
 //	             the default widens to all history when nothing matches).
-//	-1           Print only the single most recent match.
+//	-1           Print only the first match in the selected order.
 //	-clip        Use the clipboard contents as the query when no args given (default true).
 //	-paths       Print raw session file paths instead of resume commands.
 //	-has text    Only include sessions whose transcript contains text.
@@ -66,7 +68,7 @@
 //
 // # Examples
 //
-// Resume the most recent session matching "kafka rebalance":
+// Find the best match for "kafka rebalance".
 //
 //	ccresume "kafka rebalance"
 //

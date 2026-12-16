@@ -199,7 +199,9 @@ func runFull(since time.Duration) error {
 			case s.TeamName != "":
 				fmt.Printf("  team-lead")
 			}
-			if s.Model != "" {
+			if len(s.ModelHistory) > 1 {
+				fmt.Printf("  %s", strings.Join(s.ModelHistory, " → "))
+			} else if s.Model != "" {
 				fmt.Printf("  %s", s.Model)
 			}
 			fmt.Println()

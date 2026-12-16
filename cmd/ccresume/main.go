@@ -25,13 +25,16 @@ import (
 	"github.com/tmc/cc/ccgit"
 	"github.com/tmc/cc/cchooks"
 	"github.com/tmc/cc/ccpaths"
+	"github.com/tmc/cc/internal/antigravityread"
+	"github.com/tmc/cc/internal/codexread"
+	"github.com/tmc/cc/internal/geminiread"
 	"github.com/tmc/cc/internal/opencoderead"
 )
 
 var (
 	launchFlag    = flag.Bool("l", false, "Launch claude instead of printing command")
 	sinceFlag     = flag.String("since", "7d", "Search sessions modified within duration")
-	oneFlag       = flag.Bool("1", false, "Show only the most recent match")
+	oneFlag       = flag.Bool("1", false, "Show only the first match")
 	clipFlag      = flag.Bool("clip", true, "Use clipboard as search query (pbpaste)")
 	pathsFlag     = flag.Bool("paths", false, "Print raw session file paths instead of resume commands")
 	subagentsFlag = flag.Bool("subagents", false, "Include subagent sessions (Claude subagents resume their parent)")
@@ -248,6 +251,9 @@ func run() error {
 		if *sortFlag == "recency" {
 			return resolved[i].entry.ModifiedTime().After(resolved[j].entry.ModifiedTime())
 		}
+		if a, b := exactSession(query, resolved[i].entry), exactSession(query, resolved[j].entry); a != b {
+			return a
+		}
 		if resolved[i].occurrences != resolved[j].occurrences {
 			return resolved[i].occurrences > resolved[j].occurrences
 		}
@@ -328,13 +334,8 @@ func rawSessionPath(path string) string {
 	if !isAntigravityResumePath(path) {
 		return path
 	}
-	full := filepath.Join(path, ".system_generated", "logs", "transcript_full.jsonl")
-	if _, err := os.Stat(full); err == nil {
-		return full
-	}
-	compact := filepath.Join(path, ".system_generated", "logs", "transcript.jsonl")
-	if _, err := os.Stat(compact); err == nil {
-		return compact
+	if file, _ := antigravityread.TranscriptFile(path); file != "" {
+		return file
 	}
 	return path
 }
@@ -408,6 +409,14 @@ func sameDirectory(a, b string) bool {
 	return filepath.Clean(aa) == filepath.Clean(b)
 }
 
+// A fork can mention the parent's ID more often than the parent itself.
+// In relevance order the session named by the query always comes first.
+func exactSession(query string, m cc.IndexEntry) bool {
+	return query != "" && (strings.EqualFold(query, m.SessionID) ||
+		strings.EqualFold(query, m.FullPath) ||
+		strings.HasPrefix(m.SessionID, "ag-") && strings.EqualFold(query, m.SessionID[3:]))
+}
+
 func sortIndexMatches(query string, matches []cc.IndexEntry, curGitCommonDir string) {
 	if *sortFlag == "recency" {
 		sort.SliceStable(matches, func(i, j int) bool {
@@ -442,6 +451,9 @@ func sortIndexMatches(query string, matches []cc.IndexEntry, curGitCommonDir str
 		occ[m.FullPath] = counts[i]
 	}
 	sort.SliceStable(matches, func(i, j int) bool {
+		if a, b := exactSession(query, matches[i]), exactSession(query, matches[j]); a != b {
+			return a
+		}
 		if oi, oj := occ[matches[i].FullPath], occ[matches[j].FullPath]; oi != oj {
 			return oi > oj
 		}
@@ -1506,7 +1518,7 @@ func findIndexedMatches(query string, since time.Duration, allSplitTranscripts b
 		if !validSessionID(e.SessionID) {
 			continue
 		}
-		match := containsAny(q, e.SessionID, e.ProjectPath, e.FirstPrompt, e.Summary, e.GitBranch)
+		match := exactSession(query, e) || containsAny(q, e.SessionID, e.ProjectPath, e.FirstPrompt, e.Summary, e.GitBranch)
 		if !match && hasSplitTranscript(e.FullPath) {
 			if allSplitTranscripts {
 				match = true
@@ -1558,11 +1570,8 @@ func sessionRoots() ([]searchRoot, error) {
 			roots = append(roots, searchRoot{dir: d, kind: "opencode"})
 		}
 	}
-	ph, _ := ccpaths.PiHome()
-	if ph != "" {
-		if d := filepath.Join(ph, "sessions"); dirExists(d) {
-			roots = append(roots, searchRoot{dir: d, kind: "pi"})
-		}
+	if root, err := ccpaths.SessionsRoot("pi"); err == nil && dirExists(root) {
+		roots = append(roots, searchRoot{dir: root, kind: "pi"})
 	}
 	for _, brain := range antigravityBrains() {
 		if dirExists(brain) {
@@ -2148,8 +2157,7 @@ func isResumeSessionPath(path, kind string) bool {
 	case "opencode":
 		return strings.HasPrefix(base, "ses_") && strings.HasSuffix(base, ".json")
 	case "gemini-cli":
-		return strings.HasPrefix(base, "session-") && strings.HasSuffix(base, ".json") &&
-			filepath.Base(filepath.Dir(path)) == "chats"
+		return filepath.Base(filepath.Dir(path)) == "chats" && geminiread.IsSessionPath(path) && !geminiread.Superseded(path)
 	case "antigravity":
 		return (base == "transcript.jsonl" || base == "transcript_full.jsonl") &&
 			filepath.Base(filepath.Dir(path)) == "logs" &&
@@ -2225,38 +2233,11 @@ func codexSessionHeader(path string) (codexHeader, bool) {
 		return codexHeader{}, false
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), cc.MaxLineSize)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		var h struct {
-			Type    string `json:"type"`
-			Payload struct {
-				SessionID    string          `json:"session_id"`
-				ID           string          `json:"id"`
-				CWD          string          `json:"cwd"`
-				ThreadSource string          `json:"thread_source"`
-				Source       json.RawMessage `json:"source"`
-			} `json:"payload"`
-		}
-		if json.Unmarshal([]byte(line), &h) != nil || h.Type != "session_meta" {
-			return codexHeader{}, false
-		}
-		id := h.Payload.ID
-		if id == "" {
-			id = h.Payload.SessionID
-		}
-		var source struct {
-			Subagent json.RawMessage `json:"subagent"`
-		}
-		json.Unmarshal(h.Payload.Source, &source)
-		subagent := h.Payload.ThreadSource == "subagent" || len(source.Subagent) > 0 && string(source.Subagent) != "null"
-		return codexHeader{id: id, cwd: h.Payload.CWD, subagent: subagent}, true
+	e, err := codexread.ReadHeader(f)
+	if err != nil || e.SessionID == "" {
+		return codexHeader{}, false
 	}
-	return codexHeader{}, false
+	return codexHeader{id: e.SessionID, cwd: e.CWD, subagent: e.IsSidechain}, true
 }
 
 // piSessionHeader reads the first line of a pi session file and returns its
