@@ -1,0 +1,16 @@
+{"type":"session_meta","payload":{"id":"cli-1","source":"cli","cwd":"/work"}}
+{"type":"turn_context","payload":{"turn_id":"first","model":"one"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"call_1","input":"patch"}}
+{"type":"token_usage_record","payload":{"response_id":"resp-1","turn_id":"first","thread_id":"cli-1","model":"one","usage":{"input_tokens":12,"cached_input_tokens":3,"cache_write_input_tokens":1,"output_tokens":4,"reasoning_output_tokens":2,"total_tokens":16},"thread_token_usage":{"input_tokens":12,"output_tokens":4,"total_tokens":16}}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call_1","output":"done"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":12,"cached_input_tokens":3,"cache_write_input_tokens":1,"output_tokens":4,"total_tokens":16},"total_token_usage":{"input_tokens":12,"output_tokens":4,"total_tokens":16}},"rate_limits":{"primary":{"used_percent":20}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":12,"cached_input_tokens":3,"cache_write_input_tokens":1,"output_tokens":4,"total_tokens":16},"total_token_usage":{"input_tokens":12,"output_tokens":4,"total_tokens":16}}}}
+{"type":"token_usage_record","payload":{"response_id":"resp-2","turn_id":"first","model":"one","usage":{"input_tokens":30,"cached_input_tokens":20,"output_tokens":2,"total_tokens":32}}}
+{"type":"compacted","payload":{}}
+{"type":"world_state","payload":{"full":false,"state":{"active":1}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":0,"output_tokens":0,"total_tokens":9},"total_token_usage":{"input_tokens":9,"total_tokens":9}}}}
+{"type":"inter_agent_communication_metadata","payload":{"trigger_turn":true}}
+{"type":"response_item","payload":{"type":"agent_message","author":"/root/peer","recipient":"/root","content":[{"type":"input_text","text":"review complete"}]}}
+{"type":"turn_context","payload":{"turn_id":"second","model":"two"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"thanks"}]}}
+{"type":"token_usage_record","payload":{"response_id":"resp-3","turn_id":"second","model":"two","usage":{"input_tokens":10,"output_tokens":1,"total_tokens":11}}}

@@ -249,3 +249,24 @@ func TestOpenCodeOffsetReads(t *testing.T) {
 		t.Fatal("snapshot did not include changed part")
 	}
 }
+
+func TestOpenCodeCompactionAndFailedResponse(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "storage")
+	path := filepath.Join(root, "session", "proj", "ses_error.json")
+	writeTestFile(t, path, `{"id":"ses_error","time":{"created":1}}`)
+	dir := filepath.Join(root, "message", "ses_error")
+	writeTestFile(t, filepath.Join(dir, "msg_1.json"), `{"id":"msg_1","sessionID":"ses_error","role":"user","time":{"created":2}}`)
+	writeTestFile(t, filepath.Join(root, "part", "msg_1", "prt_1.json"), `{"id":"prt_1","type":"compaction","auto":true}`)
+	writeTestFile(t, filepath.Join(dir, "msg_2.json"), `{"id":"msg_2","sessionID":"ses_error","role":"assistant","modelID":"small","summary":true,"tokens":{"input":7,"output":3},"time":{"created":3}}`)
+	writeTestFile(t, filepath.Join(dir, "msg_3.json"), `{"id":"msg_3","sessionID":"ses_error","role":"assistant","modelID":"large","error":{"name":"APIError","data":{"message":"quota"}},"time":{"created":4}}`)
+	es, err := ReadFile(t.Context(), path)
+	if err != nil || len(es) != 4 {
+		t.Fatalf("read %d entries: %v", len(es), err)
+	}
+	if es[1].Subtype != "compact_boundary" || !es[2].IsCompactSummary || es[2].Message.Model != "small" || es[2].Message.Usage.OutputTokens != 3 {
+		t.Errorf("compaction = %+v", es[1:3])
+	}
+	if !es[3].IsAPIErrorMessage || es[3].Message.Usage != nil || len(es[3].Data) == 0 || Summarize(path, es).Model != "" {
+		t.Errorf("failed response = %+v", es[3])
+	}
+}

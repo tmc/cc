@@ -13,7 +13,7 @@ import (
 )
 
 func TestTailEveryBoundary(t *testing.T) {
-	for _, name := range []string{"sample-session.jsonl", "codex-compactions.jsonl", "subagent-parent.jsonl"} {
+	for _, name := range []string{"sample-session.jsonl", "codex-compactions.jsonl", "codex-usage-record.jsonl", "subagent-parent.jsonl"} {
 		t.Run(name, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join("testdata", name))
 			if err != nil {

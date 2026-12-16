@@ -1,6 +1,9 @@
 package cc
 
 import (
+	"bufio"
+	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -14,28 +17,11 @@ import (
 // Harness reports which coding-agent harness produced the session at path,
 // one of "claude", "codex", "gemini", "opencode", "pi", "antigravity", or
 // "unknown" when path is under no known harness home. It classifies by path
-// only and performs no more I/O than the IsSessionPath predicates it reuses;
-// it does not read or decode the session. Entry.Source is deliberately not
-// consulted: the claude and codex readers do not set it to a harness name.
+// and inspects file headers when the layout alone is ambiguous.
 func Harness(path string) string {
-	// 1. Predicate tier — same order as ReadFile, so classification agrees
-	//    with which reader actually parses the file.
-	if opencoderead.IsSessionPath(path) {
-		return "opencode"
+	if kind := nativeSession(path); kind != "" {
+		return kind
 	}
-	if piread.IsSessionPath(path) {
-		return "pi"
-	}
-	if antigravityread.IsSessionPath(path) {
-		return "antigravity"
-	}
-	if geminiread.IsSessionPath(path) {
-		return "gemini"
-	}
-	// 2. Home-prefix tier — claude, codex, gemini all fall through to
-	//    ReadAll/codexread and are indistinguishable by predicate, so use the
-	//    resolved home roots. Resolve once; ignore resolver errors (a missing
-	//    home yields "" which under() never matches).
 	abs := path
 	if a, err := filepath.Abs(path); err == nil {
 		abs = a
@@ -55,7 +41,73 @@ func Harness(path string) string {
 	if gh, _ := ccpaths.GeminiHome(); under(abs, filepath.Join(gh, "projects")) || under(abs, filepath.Join(gh, "tmp")) {
 		return "gemini"
 	}
+	if kind := streamFormat(path); kind != "" {
+		return kind
+	}
 	return "unknown"
+}
+
+// nativeSession selects a path-based reader. All other paths go through
+// ReadAll, which can also recognize a command's stdout by its first line.
+func nativeSession(path string) string {
+	if opencoderead.IsSessionPath(path) {
+		return "opencode"
+	}
+	if piread.IsSessionPath(path) {
+		return "pi"
+	}
+	if antigravityread.IsSessionPath(path) {
+		return "antigravity"
+	}
+	if geminiread.IsSessionPath(path) {
+		return "gemini"
+	}
+	return ""
+}
+
+// snapshotFormat identifies inputs for which appending rows can revise
+// earlier entries. Callers cannot resume at an arbitrary byte offset.
+func snapshotFormat(path string) string {
+	if kind := nativeSession(path); kind != "" {
+		return kind
+	}
+	return streamFormat(path)
+}
+
+func streamFormat(path string) string {
+	// A saved headless run may have no standard name.
+	if filepath.Ext(path) != ".jsonl" && filepath.Ext(path) != ".ndjson" {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(nil, MaxLineSize)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		if geminiread.IsHeader(line) {
+			return "gemini"
+		}
+		if bytes.Contains(line, []byte(`"sessionID"`)) {
+			if _, ok := opencoderead.DecodeEvent(line); ok {
+				return "opencode"
+			}
+		}
+		if bytes.Contains(line, []byte(`"session"`)) {
+			var pi piread.Decoder
+			if _, ok, err := pi.Decode(line); ok && err == nil {
+				return "pi"
+			}
+		}
+		break
+	}
+	return ""
 }
 
 // under reports whether path is dir or lies beneath it. dir=="" never matches.

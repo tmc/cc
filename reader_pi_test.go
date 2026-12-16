@@ -1,10 +1,13 @@
 package cc
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -342,5 +345,70 @@ func TestPiSwitchAndNestedResults(t *testing.T) {
 	if es[4].Subtype != "compact_boundary" || es[4].CompactMetadata.PreTokens != 92 || es[5].TurnModel != "second" ||
 		es[6].Message.Model != "second" || es[6].Message.Usage.OutputTokens != 2 {
 		t.Errorf("last entries = %+v", es[4:])
+	}
+}
+
+// Pi --mode json repeats final messages in turn_end and agent_end.
+// Partial updates, tool execution events and the repeated copies must
+// not produce additional transcript messages.
+func TestPiJSONEvents(t *testing.T) {
+	const input = `{"type":"session","version":3,"id":"live","timestamp":"2026-01-01T00:00:00Z","cwd":"/work"}
+{"type":"agent_start"}
+{"type":"message_end","message":{"role":"system","content":"","sections":{"intro":null},"toolsAdded":[],"timestamp":1767225600100}}
+{"type":"message_end","message":{"role":"user","content":"hello","timestamp":1767225600200}}
+{"type":"message_start","message":{"role":"assistant","model":"alias","content":[],"stopReason":"pending"}}
+{"type":"message_update","usage":{"input":26},"assistantMessageEvent":{"type":"text_delta","delta":"x"}}
+{"type":"message_end","message":{"role":"assistant","model":"alias","responseModel":"concrete","responseId":"response-1","durationMs":109,"content":[{"type":"toolCall","id":"call","name":"read","arguments":{"path":"go.mod"},"namespace":"ns"}],"usage":{"input":10,"output":2},"timestamp":1767225600300}}
+{"type":"tool_execution_end","toolCallId":"call","result":{"content":"ok"},"isError":false}
+{"type":"message_end","message":{"role":"toolResult","toolCallId":"call","toolName":"read","content":[{"type":"text","text":"ok"},{"type":"image","data":"eA==","mimeType":"image/png"}],"nestedCalls":{"complete":true,"calls":[{"name":"hidden","id":"other","status":"ok"}]},"timestamp":1767225600400}}
+{"type":"turn_end","message":{"role":"assistant","model":"alias","content":"copy","usage":{"input":10,"output":2}}}
+{"type":"compaction_end","result":{"summary":"checkpoint","tokensBefore":79,"usage":{"input":3,"output":2}}}
+{"type":"entry_appended","entry":{"type":"usage","id":"m","kind":"warm","model":"extra","usage":{"cacheRead":22}}}
+{"type":"agent_end","messages":[{"role":"assistant","content":"copy"}]}
+{"type":"agent_settled"}`
+	es, err := ReadAll(t.Context(), strings.NewReader(input))
+	if err != nil || len(es) != 14 {
+		t.Fatalf("read %d entries: %v", len(es), err)
+	}
+	if es[0].Version != "3" || es[0].SessionID != "live" || es[0].Source != "pi" || !es[2].IsMeta || !bytes.Contains(es[2].Data, []byte("sections")) {
+		t.Fatalf("metadata = %+v", es[:3])
+	}
+	if sum := Summarize("", es); sum.UserMessages != 1 || sum.AsstMessages != 1 || sum.ToolUses != 1 || sum.Model != "concrete" || sum.Compactions != 1 {
+		t.Fatalf("summary = %+v", sum)
+	}
+	if e := es[6]; e.RequestedModel != "alias" || e.RequestID != "response-1" || e.DurationMs != 109 || e.Timestamp.UnixMilli() != 1767225600300 || !bytes.Contains(e.Data, []byte("namespace")) {
+		t.Errorf("response = %+v", e)
+	}
+	r := es[8].Message.ToolResults()
+	if len(r) != 1 || r[0].Content != "ok" || r[0].Name != "Read" || r[0].ToolUseID != "call" || !bytes.Contains(r[0].ContentRaw, []byte("image/png")) || !bytes.Contains(es[8].Data, []byte("nestedCalls")) {
+		t.Errorf("result = %+v", r)
+	}
+	if e := es[10]; e.Summary != "checkpoint" || e.CompactMetadata.PreTokens != 79 || e.Usage.OutputTokens != 2 {
+		t.Errorf("compaction = %+v", e)
+	}
+	if e := es[11]; e.Operation != "warm" || e.TurnModel != "extra" || e.Usage.CacheReadInputTokens != 22 {
+		t.Errorf("entry_appended = %+v", e)
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	for _, e := range es {
+		if err := enc.Encode(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	again, err := ReadAll(t.Context(), &buf)
+	if err != nil || len(again) != len(es) {
+		t.Fatalf("reread %d entries: %v", len(again), err)
+	}
+	original := strings.Split(input, "\n")
+	for i, e := range again {
+		if string(e.Data) != original[i] {
+			t.Errorf("native event %d changed: %s", i, e.Data)
+		}
+		want, _ := json.Marshal(es[i])
+		got, _ := json.Marshal(e)
+		if !bytes.Equal(got, want) {
+			t.Errorf("entry %d changed: %s -> %s", i, want, got)
+		}
 	}
 }

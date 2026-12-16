@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -89,5 +90,68 @@ func TestEntryLinkFieldsRoundTrip(t *testing.T) {
 				t.Fatalf("round trip = %s, want %s", data, tt.input)
 			}
 		})
+	}
+}
+
+func TestClaudeRequestRoundTrip(t *testing.T) {
+	const input = `{"type":"user","origin":{"kind":"task-notification","producer":"worker","runId":"r"},"message":{"role":"user","content":"ready"}}
+{"type":"assistant","message":{"role":"assistant","model":"one","content":[{"type":"tool_use","name":"Read","id":"t"}]}}
+{"type":"api-request-blob","hash":"h","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read","id":"t"}]}}
+{"type":"api-request","tail":[]}
+{"type":"user","toolUseResult":"rejected"}
+{"type":"user","toolUseResult":{"type":{"release":"v1"},"title":"doc"}}
+`
+	entries, err := ReadAll(t.Context(), strings.NewReader(input))
+	if err != nil || len(entries) != 6 {
+		t.Fatalf("read %d entries, %v", len(entries), err)
+	}
+	if got := Summarize("", entries); got.AsstMessages != 1 || got.ToolUses != 1 {
+		t.Fatalf("counted an API history copy as a new action: %+v", got)
+	}
+	var buf bytes.Buffer
+	for _, e := range entries {
+		if err := json.NewEncoder(&buf).Encode(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := ReadAll(t.Context(), &buf)
+	if err != nil || !reflect.DeepEqual(entries, got) {
+		t.Fatalf("round trip changed entries: %v, got %+v", err, got)
+	}
+	if got[0].Origin != "task-notification" || !strings.Contains(string(got[0].OriginData), `"runId":"r"`) ||
+		got[3].Tail == nil || got[4].ToolUseResult.Text != "rejected" || got[5].ToolUseResult.Title != "doc" {
+		t.Fatal("lost origin, tail or tool result")
+	}
+}
+
+func TestClaudeRequestAndModelMetadata(t *testing.T) {
+	const input = `{"type":"api-request-shape","shapeHash":"s","shape":{"tools":[]}}
+{"type":"api-request","id":"q","shapeHash":"s","params":{"model":"requested"},"keep":0,"tail":[]}
+{"type":"assistant","requestedModel":"requested","advisorModel":"other","effort":"high","perTurnEffort":"medium","apiBlockIndex":0,"requestRef":"q","message":{"model":"actual","role":"assistant","content":"answer"}}
+{"type":"data-flow-records","records":[{"id":"r"}]}
+{"type":"cost-state","modelUsage":{"actual":{"inputTokens":10}}}`
+	es, err := ReadAll(t.Context(), strings.NewReader(input))
+	if err != nil || len(es) != 5 {
+		t.Fatalf("read %d records: %v", len(es), err)
+	}
+	if e := es[2]; e.RequestedModel != "requested" || e.AdvisorModel != "other" || e.Effort != "high" || e.PerTurnEffort != "medium" ||
+		e.APIBlockIndex == nil || *e.APIBlockIndex != 0 || e.RequestRef != "q" || Summarize("", es).Model != "actual" {
+		t.Fatalf("assistant = %+v", e)
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	for _, e := range es {
+		if err := enc.Encode(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copy, err := ReadAll(t.Context(), &buf)
+	if err != nil || len(copy) != len(es) || copy[1].Tail == nil {
+		t.Fatalf("reread %d records: %v", len(copy), err)
+	}
+	for i, line := range strings.Split(input, "\n") {
+		if i != 2 && string(copy[i].Data) != line {
+			t.Errorf("record %d data = %s, want %s", i, copy[i].Data, line)
+		}
 	}
 }

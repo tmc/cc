@@ -161,8 +161,33 @@ func ExampleContentBlock_TextEdits() {
 	// a -> b
 }
 
+func ExampleAntigravityStep() {
+	entries, err := cc.ReadAll(context.Background(), strings.NewReader(`{"step_index":42,"type":"PLANNER_RESPONSE","model":"b","status":"DONE"}`))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	step := entries[0].Antigravity
+	fmt.Println(step.StepIndex, step.Status, entries[0].Message.Model)
+	// Output: 42 DONE b
+}
+
 func ExampleContentBlock_PatchText() {
 	b := cc.ContentBlock{Name: "apply_patch", Input: []byte(`{"input":"*** Update File: a.go\n"}`)}
 	fmt.Println(cc.ApplyPatchPaths(b.PatchText()))
 	// Output: [a.go]
+}
+
+func ExampleOwnEntries() {
+	entries := []cc.Entry{
+		{SessionID: "worker", Subtype: "session_meta"},
+		{SessionID: "parent", Inherited: true},
+		{SessionID: "worker", Type: "assistant"},
+	}
+	for _, e := range cc.OwnEntries(entries) {
+		fmt.Println(e.SessionID)
+	}
+	// Output:
+	// worker
+	// worker
 }

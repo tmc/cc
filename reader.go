@@ -2,6 +2,7 @@ package cc
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,7 @@ import (
 // Reader reads entries from a JSONL session file.
 // The zero value is not usable; use NewReader.
 type Reader struct {
+	journal []Entry // whole-document readers (Gemini journals, OpenCode exports)
 	ctx     context.Context
 	scanner *bufio.Scanner
 	err     error
@@ -32,11 +34,10 @@ type Reader struct {
 	n       int
 
 	currentSessionID string
-	pending          Entry
-	hasPending       bool
 	buffered         Entry
 	hasBuffered      bool
 	usage            codexFold
+	decoder          lineDecoder
 }
 
 // codexFold attaches the facts Codex reports on their own lines — the token
@@ -54,23 +55,95 @@ type Reader struct {
 // The model arrives the other way round, on a turn_context line before the
 // turn's messages, so it is stamped onto each assistant message as it is seen.
 type codexFold struct {
+	inherited bool
 	assistant *Message
 	total     *Usage
+	mirror    *Usage // modern record awaiting its legacy token_count
 	model     string
 }
 
 // see records entry as the message later token_count entries belong to, and
 // stamps it with the turn's model when the harness records one per turn.
 func (f *codexFold) see(entry Entry) {
-	if entry.TurnModel != "" {
+	switch entry.Subtype {
+	case "session_meta":
+		*f = codexFold{inherited: entry.Inherited}
+	case "compact_boundary":
+		f.assistant = nil
+		f.mirror = nil
+		// A resumed rollout can start with a saved counter and then
+		// repeat it before the first new request.
+		f.total = entry.UsageTotal
+	case "turn_context":
+		f.assistant = nil
+		f.mirror = nil
 		f.model = entry.TurnModel
 	}
-	if entry.Message == nil || entry.Message.Role != "assistant" {
+	if entry.Message == nil || entry.Message.Role != "assistant" || entry.Type == "api-request-blob" {
 		return
 	}
+	f.mirror = nil
 	f.assistant = entry.Message
 	if f.assistant.Model == "" {
 		f.assistant.Model = f.model
+	}
+}
+
+// apply folds native counters exactly once. A normalized stream already
+// contains the result of folding, including any unattributed counters.
+// revised reports an update to the previous assistant for Tail.Poll.
+func (f *codexFold) apply(e *Entry, native bool) (keep, revised bool) {
+	if f.inherited && !e.Inherited {
+		*f = codexFold{}
+	}
+	f.inherited = e.Inherited
+	if !native {
+		f.see(*e)
+		return true, false
+	}
+	switch e.Subtype {
+	case "token_usage_record":
+		if e.Usage == nil {
+			return true, false
+		}
+		f.mirror = e.Usage
+		if e.TurnModel == "" {
+			e.TurnModel = f.model
+		}
+		m := f.assistant
+		// A compaction or subagent can have its own record without an
+		// assistant message. Never charge it to a previous metered call.
+		if m == nil || m.Usage != nil || m.Model != "" && e.TurnModel != "" && m.Model != e.TurnModel {
+			return true, false
+		}
+		if m.Model == "" {
+			m.Model = e.TurnModel
+		}
+		m.Usage, m.RequestID = e.Usage, e.RequestID
+		e.Usage = nil
+		return true, true
+	case "token_count":
+		mirror := f.mirror
+		f.mirror = nil
+		if e.Usage == nil {
+			return true, false
+		}
+		if sameUsage(mirror, e.Usage) {
+			// Legacy totals reset on compaction, so compare the request,
+			// not the thread total. Remember this total for rate refreshes.
+			f.total = e.UsageTotal
+		} else {
+			duplicate := sameUsage(f.total, e.UsageTotal)
+			if !f.add(*e) {
+				return true, false
+			}
+			revised = !duplicate
+		}
+		e.Usage, e.UsageTotal = nil, nil
+		return e.RateLimits != nil, revised
+	default:
+		f.see(*e)
+		return true, false
 	}
 }
 
@@ -139,29 +212,70 @@ func NewReader(ctx context.Context, r io.Reader) *Reader {
 // Next advances to the next entry. Returns false at EOF, on error, or when
 // the reader's context is canceled.
 func (r *Reader) Next() bool {
-	if r.hasBuffered {
-		r.entry = r.buffered
-		r.hasBuffered = false
-		return true
+	if r.err != nil {
+		return false
 	}
-	if r.hasPending {
-		r.entry = r.pending
-		r.hasPending = false
-		return true
+	if err := r.ctx.Err(); err != nil {
+		r.err = err
+		return false
+	}
+	if r.hasBuffered {
+		r.entry, r.buffered, r.hasBuffered = r.buffered, Entry{}, false
+	} else {
+		var ok bool
+		r.entry, ok = r.next()
+		if !ok {
+			return false
+		}
+	}
+	// Look past counters before exposing an assistant, including when
+	// two assistant entries are adjacent. The message is shared with
+	// codexFold, so later counters can still complete it.
+	if r.entry.Message != nil && r.entry.Message.Role == "assistant" {
+		r.buffered, r.hasBuffered = r.next()
+	}
+	return true
+}
+
+func (r *Reader) next() (Entry, bool) {
+	if len(r.journal) > 0 {
+		return r.first()
 	}
 	for r.scanner.Scan() {
+		line := r.scanner.Bytes()
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
 		r.n++
 		if r.n%256 == 0 {
 			if err := r.ctx.Err(); err != nil {
 				r.err = err
-				return false
+				return Entry{}, false
 			}
 		}
-		line := r.scanner.Bytes()
-		if len(line) == 0 {
-			continue
+		if r.n == 1 {
+			// A pretty-printed export may have just the opening brace
+			// on the first line. Check the key before reading to EOF.
+			first := bytes.TrimSpace(line)
+			if bytes.Equal(first, []byte("{")) && r.scanner.Scan() {
+				line = r.scanner.Bytes()
+				first = append([]byte("{"), bytes.TrimSpace(line)...)
+			}
+			if geminiread.IsHeader(first) {
+				r.journal, r.err = geminiread.ReadJournal(r.ctx, "", r.scanner)
+				return r.first()
+			}
+			if len(first) > 0 && first[0] == '{' {
+				key := bytes.TrimSpace(first[1:])
+				switch {
+				case bytes.HasPrefix(key, []byte(`"info"`)) && (bytes.Contains(first, []byte(`"ses_`)) || !json.Valid(first)):
+					return r.document(first, false)
+				case bytes.HasPrefix(key, []byte(`"sessionId"`)) && !json.Valid(first):
+					return r.document(first, true)
+				}
+			}
 		}
-		entry, ok := decodeEntryLine(line)
+		entry, ok := r.decoder.decode(line)
 		if !ok {
 			continue
 		}
@@ -170,59 +284,139 @@ func (r *Reader) Next() bool {
 		} else if r.currentSessionID != "" {
 			entry.SessionID = r.currentSessionID
 		}
-		if entry.Type == "system" && entry.Subtype == "token_count" && entry.Usage != nil {
-			if r.usage.add(entry) {
-				if entry.RateLimits == nil {
-					continue
-				}
-				entry.Usage, entry.UsageTotal = nil, nil
-			}
-			// Unattributed: fall through so the tokens stay in the stream.
-		}
-		r.usage.see(entry)
-		if r.hasPending {
-			r.buffered = entry
-			r.hasBuffered = true
-			r.entry = r.pending
-			r.pending = Entry{}
-			r.hasPending = false
-			return true
-		}
-		if entry.Message != nil && entry.Message.Role == "assistant" {
-			r.pending = entry
-			r.hasPending = true
+		if keep, _ := r.usage.apply(&entry, r.decoder.codex); !keep {
 			continue
 		}
-		r.entry = entry
-		return true
-	}
-	if r.hasPending {
-		r.entry = r.pending
-		r.pending = Entry{}
-		r.hasPending = false
-		return true
+		return entry, true
 	}
 	r.err = r.scanner.Err()
-	return false
+	return Entry{}, false
 }
 
-// decodeEntryLine decodes one JSONL line. A decoded entry has its spilled tool
+func (r *Reader) document(first []byte, gemini bool) (Entry, bool) {
+	var doc bytes.Buffer
+	doc.Write(first)
+	for r.scanner.Scan() {
+		if err := r.ctx.Err(); err != nil {
+			r.err = err
+			return Entry{}, false
+		}
+		doc.WriteByte('\n')
+		doc.Write(r.scanner.Bytes())
+	}
+	if r.err = r.scanner.Err(); r.err != nil {
+		return Entry{}, false
+	}
+	if gemini {
+		r.journal, r.err = geminiread.ReadSnapshot(r.ctx, "", doc.Bytes())
+	} else {
+		r.journal, r.err = opencoderead.ReadExport(r.ctx, doc.Bytes())
+	}
+	return r.first()
+}
+
+func (r *Reader) first() (Entry, bool) {
+	if r.err != nil || len(r.journal) == 0 {
+		return Entry{}, false
+	}
+	e := r.journal[0]
+	r.journal = r.journal[1:]
+	return e, true
+}
+
+// A lineDecoder tracks the tool calls of a native Antigravity stream.
+type lineDecoder struct {
+	ag    antigravityread.StepDecoder
+	pi    piread.Decoder
+	steps int
+	codex bool // the last line was a native Codex envelope
+	fork  codexFork
+}
+
+func decodeEntryLine(line []byte) (Entry, bool) {
+	var d lineDecoder
+	return d.decode(line)
+}
+
+// decode decodes one JSONL line. A decoded entry has its spilled tool
 // output resolved (see resolvePersistedOutput), which reads the sidecar file
 // named by the line itself; making that an invariant of decoding is what keeps
 // every reader — streaming, whole-file, and tailing — from silently rendering a
 // two-kilobyte preview as if it were the whole result.
-func decodeEntryLine(line []byte) (Entry, bool) {
+func (d *lineDecoder) decode(line []byte) (Entry, bool) {
+	d.codex = false
+	if len(line) == 0 {
+		return Entry{}, false
+	}
+	if d.pi.Started() {
+		entry, ok, err := d.pi.Decode(line)
+		return entry, ok && err == nil
+	}
 	// Decode the outer object once, preserving native fields and the Codex
 	// payload. Rollouts may interleave both formats, so dispatch per line.
 	var decoded struct {
 		Entry
-		Payload json.RawMessage `json:"payload"`
+		Payload   json.RawMessage `json:"payload"`
+		Origin    json.RawMessage `json:"origin"`
+		StepIndex *int            `json:"step_index"`
 	}
-	if err := json.Unmarshal(line, &decoded); err != nil {
+	err := json.Unmarshal(line, &decoded)
+	// Native pi headers use a numeric version. Unmarshal still sets Type
+	// when converting that version to Entry.Version reports a type error.
+	if decoded.Type == "session" {
+		if entry, ok, err := d.pi.Decode(line); ok && err == nil {
+			return entry, true
+		}
+	}
+	if err != nil {
+		if bytes.Contains(line, []byte(`"sessionID"`)) {
+			return opencoderead.DecodeEvent(line)
+		}
 		return Entry{}, false
 	}
+	if decoded.StepIndex != nil && decoded.Type != "" && decoded.Antigravity == nil {
+		e, err := d.ag.Decode(d.steps, line)
+		if err != nil {
+			return Entry{}, false
+		}
+		d.steps++
+		return e, true
+	}
+	// Claude Code writes the origin either as a string or as an object
+	// with a kind, including on task notifications delivered to a session.
+	if raw := decoded.Origin; len(raw) > 0 {
+		if raw[0] == '{' {
+			decoded.Entry.OriginData = raw
+			var origin struct{ Kind json.RawMessage }
+			if err := json.Unmarshal(raw, &origin); err != nil {
+				return Entry{}, false
+			}
+			raw = origin.Kind
+			if len(raw) == 0 || raw[0] != '"' {
+				raw = nil // An unfamiliar origin does not invalidate the message.
+			}
+		}
+		if len(raw) > 0 && json.Unmarshal(raw, &decoded.Entry.Origin) != nil {
+			return Entry{}, false
+		}
+	}
 	if entry, isCodex, ok := codexread.DecodePayload(decoded.Type, decoded.Timestamp, decoded.Payload); isCodex {
+		d.codex = true
+		if ok {
+			d.fork.mark(&entry)
+		}
 		return entry, ok
+	}
+	// Preserve the extra fields of structured Claude control records. In
+	// normalized JSONL Data already holds the original, so re-reading a
+	// stream never wraps it in another copy of the same record.
+	if len(decoded.Data) == 0 {
+		switch decoded.Type {
+		case "api-request", "api-request-shape", "data-flow-records", "data-flow-incomplete",
+			"cost-state", "file-history-delta", "derived-from", "continued-in", "tools-used",
+			"fork-context-ref", "started", "result", "failed":
+			decoded.Data = bytes.Clone(line)
+		}
 	}
 	resolvePersistedOutput(&decoded.Entry)
 	fillVirtualResults(&decoded.Entry)
@@ -237,28 +431,28 @@ func (r *Reader) Err() error { return r.err }
 
 // ReadAll reads all entries from the reader.
 func ReadAll(ctx context.Context, r io.Reader) ([]Entry, error) {
-	entries, _, partial, err := readComplete(ctx, r)
-	if partial != nil {
-		entries = append(entries, *partial)
+	var entries []Entry
+	rd := NewReader(ctx, r)
+	for rd.Next() {
+		entries = append(entries, rd.Entry())
 	}
-	return entries, err
+	return entries, rd.Err()
 }
 
-// ReadFile reads all entries from a JSONL file.
+// ReadFile reads a native session or normalized JSONL transcript.
+// Append #ses_ID to an OpenCode database path to select one session.
 func ReadFile(ctx context.Context, path string) ([]Entry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if opencoderead.IsSessionPath(path) {
+	switch nativeSession(path) {
+	case "opencode":
 		return opencoderead.ReadFile(ctx, path)
-	}
-	if piread.IsSessionPath(path) {
+	case "pi":
 		return piread.ReadFile(ctx, path)
-	}
-	if antigravityread.IsSessionPath(path) {
+	case "antigravity":
 		return antigravityread.ReadFile(ctx, path)
-	}
-	if geminiread.IsSessionPath(path) {
+	case "gemini":
 		return geminiread.ReadFile(ctx, path)
 	}
 	f, err := os.Open(path)
@@ -286,55 +480,33 @@ var ErrTailInvalid = errors.New("tail offset invalid; reparse from start")
 // entries+partial — folding partial into the cache would double-count it when
 // the line later completes.
 //
-// Each JSONL line decodes independently (see decodeEntryLine), so the entries
-// (plus partial) returned are those a full [ReadFile] would yield for the same
-// byte range, with one exception: a Codex token_count line describes the
-// request before it, so one that starts a tail read, or that is still being
-// written, has no assistant entry to attach to and is returned as its own
-// unattributed entry. Its tokens are counted either way; only their attribution
-// waits for a read that sees the whole session. ReadFileFrom returns
-// [ErrTailInvalid] when offset is past the file size or not on a line boundary;
-// the caller should reparse the whole file in that case. Opencode sessions
-// store messages in separate files: offset zero reads a full snapshot, and
-// every nonzero offset returns ErrTailInvalid because byte offsets cannot
-// track changes to those files.
+// A Codex token_count describes the preceding request. Without the
+// earlier turn a tail read returns such counts unattributed. Use [Tail]
+// to maintain model, usage, and session context across polls.
+//
+// OpenCode, Antigravity and Gemini CLI use companion files or rewrite
+// earlier records. Offset zero returns a snapshot. Any other offset,
+// a truncated file or an offset inside a line returns [ErrTailInvalid].
+// In that case, reparse the session with [ReadFileWithOffset].
 func ReadFileFrom(ctx context.Context, path string, offset int64) (entries []Entry, newOffset int64, partial *Entry, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, nil, err
 	}
-	if opencoderead.IsSessionPath(path) {
-		// Messages and parts live in separate files; the metadata file's
-		// byte offset cannot identify changes to the session.
+	if offset < 0 {
+		return nil, 0, nil, ErrTailInvalid
+	}
+	switch snapshotFormat(path) {
+	case "opencode", "antigravity", "gemini", "claude", "codex":
 		if offset != 0 {
 			return nil, 0, nil, ErrTailInvalid
 		}
-		entries, err := opencoderead.ReadFile(ctx, path)
-		if err != nil {
-			return nil, 0, nil, err
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			return nil, 0, nil, err
-		}
-		return entries, info.Size(), nil, nil
-	}
-	if piread.IsSessionPath(path) {
+		return ReadFileWithOffset(ctx, path)
+	case "pi":
 		entries, newOffset, err := piread.ReadFileFrom(ctx, path, offset)
 		if errors.Is(err, piread.ErrTailInvalid) {
 			return nil, 0, nil, ErrTailInvalid
 		}
 		return entries, newOffset, nil, err
-	}
-	if antigravityread.IsSessionPath(path) || geminiread.IsSessionPath(path) {
-		entries, err := ReadFile(ctx, path)
-		if err != nil {
-			return nil, 0, nil, err
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			return nil, 0, nil, err
-		}
-		return entries, info.Size(), nil, nil
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -350,9 +522,6 @@ func ReadFileFrom(ctx context.Context, path string, offset int64) (entries []Ent
 	if offset > size {
 		return nil, 0, nil, ErrTailInvalid // file shrank: truncation or rewrite.
 	}
-	if offset == size {
-		return nil, offset, nil, nil // nothing appended.
-	}
 	if offset > 0 {
 		// Confirm the offset sits just past a newline, so we start on a clean
 		// line boundary rather than mid-line.
@@ -363,6 +532,9 @@ func ReadFileFrom(ctx context.Context, path string, offset int64) (entries []Ent
 		if b[0] != '\n' {
 			return nil, 0, nil, ErrTailInvalid
 		}
+	}
+	if offset == size {
+		return nil, offset, nil, nil
 	}
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return nil, 0, nil, err
@@ -384,26 +556,13 @@ func ReadFileWithOffset(ctx context.Context, path string) (entries []Entry, offs
 	if err := ctx.Err(); err != nil {
 		return nil, 0, nil, err
 	}
-	if opencoderead.IsSessionPath(path) {
-		return ReadFileFrom(ctx, path, 0)
-	}
-	if piread.IsSessionPath(path) {
-		entries, err := piread.ReadFile(ctx, path)
-		if err != nil {
-			return nil, 0, nil, err
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			return nil, 0, nil, err
-		}
-		return entries, info.Size(), nil, nil
-	}
-	if antigravityread.IsSessionPath(path) || geminiread.IsSessionPath(path) {
+	if snapshotFormat(path) != "" {
 		entries, err := ReadFile(ctx, path)
 		if err != nil {
 			return nil, 0, nil, err
 		}
-		info, err := os.Stat(path)
+		file, _, _ := opencoderead.DatabasePath(path)
+		info, err := os.Stat(file)
 		if err != nil {
 			return nil, 0, nil, err
 		}
@@ -434,6 +593,7 @@ func readComplete(ctx context.Context, r io.Reader) (entries []Entry, consumed i
 	n := 0
 	currentSessionID := ""
 	var usage codexFold
+	var decoder lineDecoder
 	for {
 		line, complete, readErr := readLine(br)
 		if readErr != nil && readErr != io.EOF {
@@ -450,29 +610,25 @@ func readComplete(ctx context.Context, r io.Reader) (entries []Entry, consumed i
 					return entries, consumed, nil, cerr
 				}
 			}
-			if entry, ok := decodeLine(line); ok {
+			if entry, ok := decoder.decode(line); ok {
 				if entry.SessionID != "" {
 					currentSessionID = entry.SessionID
 				} else if currentSessionID != "" {
 					entry.SessionID = currentSessionID
 				}
-				if entry.Type == "system" && entry.Subtype == "token_count" && entry.Usage != nil {
-					if usage.add(entry) {
-						if entry.RateLimits == nil {
-							continue
-						}
-						entry.Usage, entry.UsageTotal = nil, nil
-					}
-					// Unattributed: fall through so the tokens stay in the stream.
+				if keep, _ := usage.apply(&entry, decoder.codex); keep {
+					entries = append(entries, entry)
 				}
-				entries = append(entries, entry)
-				usage.see(entry)
 			}
 		} else if len(line) > 0 {
 			// An unterminated final line: decode it for the returned set
 			// (matching ReadFile) but leave it out of consumed so it is re-read
 			// once a newline lands.
-			if entry, ok := decodeLine(line); ok {
+			if entry, ok := decoder.decode(line); ok {
+				if entry.SessionID == "" {
+					entry.SessionID = currentSessionID
+				}
+				usage.see(entry)
 				partial = &entry
 			}
 		}
@@ -514,19 +670,6 @@ func readLine(br *bufio.Reader) (line []byte, complete bool, err error) {
 		}
 		return line, false, e
 	}
-}
-
-// decodeLine trims a trailing CR and skips an empty line, then decodes it the
-// same way [Reader.Next] does, so terminated and unterminated lines decode
-// identically.
-func decodeLine(content []byte) (Entry, bool) {
-	if len(content) > 0 && content[len(content)-1] == '\r' {
-		content = content[:len(content)-1]
-	}
-	if len(content) == 0 {
-		return Entry{}, false
-	}
-	return decodeEntryLine(content)
 }
 
 // ReadFileWithSubagents reads a session JSONL file and merges entries from any
@@ -607,7 +750,8 @@ type SessionSummary struct {
 	ccgit.GitContext
 	Version      string    `json:"version,omitempty"`
 	Slug         string    `json:"slug,omitempty"`
-	Model        string    `json:"model,omitempty"`
+	Model        string    `json:"model,omitempty"`         // last observed assistant model
+	ModelHistory []string  `json:"model_history,omitempty"` // in order, including returns to a previous model
 	FirstTime    time.Time `json:"first_time"`
 	LastTime     time.Time `json:"last_time"`
 	UserMessages int       `json:"user_messages"`
@@ -632,11 +776,10 @@ func Summarize(file string, entries []Entry) SessionSummary {
 	return sum.s
 }
 
-// SummarizeFile summarizes the session at path without holding the decoded
-// transcript in memory: entries stream through the summary one line at a time.
+// SummarizeFile summarizes a session, streaming entries when possible.
 // It yields the same result as [ReadFile] followed by [Summarize].
 func SummarizeFile(ctx context.Context, path string) (SessionSummary, error) {
-	if opencoderead.IsSessionPath(path) || piread.IsSessionPath(path) || antigravityread.IsSessionPath(path) || geminiread.IsSessionPath(path) {
+	if nativeSession(path) != "" {
 		entries, err := ReadFile(ctx, path)
 		if err != nil {
 			return SessionSummary{}, err
@@ -661,8 +804,9 @@ func SummarizeFile(ctx context.Context, path string) (SessionSummary, error) {
 
 // summarizer folds entries into a SessionSummary incrementally.
 type summarizer struct {
-	s        SessionSummary
-	seenCWDs map[string]bool
+	s                 SessionSummary
+	seenCWDs          map[string]bool
+	primary, children bool
 }
 
 func newSummarizer(file string) *summarizer {
@@ -672,29 +816,49 @@ func newSummarizer(file string) *summarizer {
 func (sum *summarizer) add(e Entry) {
 	s, seenCWDs := &sum.s, sum.seenCWDs
 	s.TotalLines++
-	if e.SessionID != "" && s.SessionID == "" {
+	if e.Inherited {
+		return
+	}
+	// In a merged transcript the parent owns the session summary. A
+	// standalone worker file may consist entirely of sidechain entries.
+	// Its identity is provisional until a primary conversation appears.
+	side := e.IsSidechain && e.AgentID != ""
+	if side {
+		sum.children = true
+	} else if !sum.primary && (e.Message != nil || e.Subtype == "session_meta") {
+		if sum.children {
+			s.SessionID, s.AgentName, s.Model, s.FirstPrompt = "", "", "", ""
+			s.ModelHistory = nil
+			s.CWD, s.GitBranch, s.Slug, s.Version, s.CustomTitle = "", "", "", "", ""
+		}
+		sum.primary = true
+	}
+	child := side && sum.primary
+	if !child && e.SessionID != "" && s.SessionID == "" {
 		s.SessionID = e.SessionID
 	}
-	if e.Version != "" && s.Version == "" {
+	if !child && e.Version != "" && s.Version == "" {
 		s.Version = e.Version
 	}
 	if e.CWD != "" {
-		s.CWD = e.CWD
+		if !child {
+			s.CWD = e.CWD
+		}
 		if !seenCWDs[e.CWD] {
 			seenCWDs[e.CWD] = true
 			s.DistinctCWDs = append(s.DistinctCWDs, e.CWD)
 		}
 	}
-	if e.GitBranch != "" && s.GitBranch == "" {
+	if !child && e.GitBranch != "" && s.GitBranch == "" {
 		s.GitBranch = e.GitBranch
 	}
-	if e.Slug != "" && s.Slug == "" {
+	if !child && e.Slug != "" && s.Slug == "" {
 		s.Slug = e.Slug
 	}
 	if e.TeamName != "" && s.TeamName == "" {
 		s.TeamName = e.TeamName
 	}
-	if e.AgentName != "" && s.AgentName == "" {
+	if !child && e.AgentName != "" && s.AgentName == "" {
 		s.AgentName = e.AgentName
 	}
 	if !e.Timestamp.IsZero() {
@@ -703,32 +867,31 @@ func (sum *summarizer) add(e Entry) {
 		}
 		s.LastTime = e.Timestamp
 	}
-	if e.Type == "custom-title" && e.CustomTitle != "" {
+	if !child && e.Type == "custom-title" && e.CustomTitle != "" {
 		s.CustomTitle = e.CustomTitle
 	}
 	if e.Type == "system" && e.Subtype == "compact_boundary" {
 		s.Compactions++
 	}
-	if e.Message != nil && !e.IsCompactSummary {
+	if e.Message != nil && !e.IsCompactSummary && e.Type != "api-request-blob" {
 		switch e.Message.Role {
 		case "user":
 			if e.Message.IsToolResultOnly() {
 				break
 			}
 			s.UserMessages++
-			if s.FirstPrompt == "" && !e.IsMeta && !IsHarnessPreamble(e.Message.TextContent()) {
+			if !child && s.FirstPrompt == "" && !e.IsMeta && !IsHarnessPreamble(e.Message.TextContent()) {
 				s.FirstPrompt = ExtractText(e.Message.Content)
-			}
-			if s.Model == "" && e.Message.Model != "" {
-				s.Model = e.Message.Model
 			}
 		case "assistant":
 			// A virtual entry records a tool call made from a code-mode
 			// script; it is not a message the model wrote.
 			if !e.IsVirtual {
 				s.AsstMessages++
-				if s.Model == "" && e.Message.Model != "" {
-					s.Model = e.Message.Model
+				model := e.Message.Model
+				if !child && model != "" && model != "<synthetic>" && !e.IsAPIErrorMessage && model != s.Model {
+					s.Model = model
+					s.ModelHistory = append(s.ModelHistory, model)
 				}
 			}
 			// Count tool uses.

@@ -859,3 +859,26 @@ func containsPath(paths []string, want string) bool {
 	}
 	return false
 }
+
+func TestConsecutiveAssistantCounters(t *testing.T) {
+	r := NewReader(t.Context(), strings.NewReader(`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"first"}]}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"second"}]}}
+{"type":"token_usage_record","payload":{"response_id":"r2","turn_id":"t","thread_id":"s","model":"alpha","usage":{"input_tokens":13,"output_tokens":5}}}
+`))
+	if !r.Next() || r.Entry().Message.Usage != nil {
+		t.Fatal("first response should not have usage")
+	}
+	if !r.Next() {
+		t.Fatal("missing second response")
+	}
+	// Streaming callers can inspect the second response before the next Next.
+	if m := r.Entry().Message; m.Usage == nil || m.Usage.InputTokens != 13 || m.RequestID != "r2" {
+		t.Errorf("late counter: %+v", m)
+	}
+	if !r.Next() || r.Entry().Subtype != "token_usage_record" || r.Entry().Usage != nil {
+		t.Fatal("lost the native counter or charged it a second time")
+	}
+	if r.Next() || r.Err() != nil {
+		t.Errorf("unexpected entry or error: %v", r.Err())
+	}
+}
