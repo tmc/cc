@@ -13,6 +13,7 @@ import (
 
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/ccpaths"
+	"github.com/tmc/cc/ccusage"
 	"github.com/tmc/cc/internal/transcript"
 )
 
@@ -33,10 +34,11 @@ const watchRefreshInterval = 60 * time.Second
 
 // sessionStats holds aggregated statistics for a session.
 type sessionStats struct {
-	SessionID string `json:"session_id,omitempty"`
-	File      string `json:"file,omitempty"`
-	Slug      string `json:"slug,omitempty"`
-	Model     string `json:"model,omitempty"`
+	SessionID string             `json:"session_id,omitempty"`
+	File      string             `json:"file,omitempty"`
+	Slug      string             `json:"slug,omitempty"`
+	Model     string             `json:"model,omitempty"`
+	ModelRuns []ccusage.ModelRun `json:"model_runs,omitempty"`
 
 	// Timing.
 	Start    time.Time     `json:"start"`
@@ -215,8 +217,18 @@ func statsForFile(path string) (sessionStats, error) {
 	}
 
 	s := sessionStats{
-		File:     path,
-		ToolUses: make(map[string]int),
+		File:      path,
+		ToolUses:  make(map[string]int),
+		ModelRuns: ccusage.ModelRuns(agentForFile(path, entries), entries),
+	}
+	for _, run := range s.ModelRuns {
+		if run.Model != "" && run.Messages > 0 {
+			s.Model = run.Model
+		}
+		s.InputTokens += run.Input
+		s.OutputTokens += run.Output
+		s.CacheReadTokens += run.CacheRead
+		s.CacheCreateTokens += run.CacheCreate
 	}
 
 	for _, e := range entries {
@@ -240,7 +252,7 @@ func statsForFile(path string) (sessionStats, error) {
 			s.Compactions++
 		}
 
-		if e.Message == nil {
+		if e.Message == nil || e.Type == "api-request-blob" {
 			continue
 		}
 
@@ -260,9 +272,6 @@ func statsForFile(path string) (sessionStats, error) {
 			// script; it is not a message the model wrote.
 			if !e.IsVirtual {
 				s.AsstMessages++
-				if s.Model == "" && e.Message.Model != "" {
-					s.Model = e.Message.Model
-				}
 			}
 			for _, tu := range e.Message.ToolUses() {
 				if transcript.IsScriptError(tu.ID) {
@@ -273,13 +282,6 @@ func statsForFile(path string) (sessionStats, error) {
 			}
 		}
 
-		if e.Message.Usage != nil {
-			u := e.Message.Usage
-			s.InputTokens += u.InputTokens
-			s.OutputTokens += u.OutputTokens
-			s.CacheReadTokens += u.CacheReadInputTokens
-			s.CacheCreateTokens += u.CacheCreationInputTokens
-		}
 	}
 
 	if !s.Start.IsZero() && !s.End.IsZero() {
@@ -337,6 +339,15 @@ func output(stats []sessionStats) error {
 			fmtDuration(s.Duration),
 			compactStr,
 		)
+		if len(s.ModelRuns) > 1 || *verboseFlag {
+			for _, run := range s.ModelRuns {
+				name := run.Model
+				if name == "" {
+					name = "(unattributed)"
+				}
+				fmt.Printf("  %s  messages:%d  metered:%d  tokens:%s\n", name, run.Messages, run.Requests, fmtTokens(run.TotalTokens))
+			}
+		}
 	}
 
 	if len(stats) > 1 {
