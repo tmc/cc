@@ -254,3 +254,37 @@ func TestParseCache_NilIsFullReadNoop(t *testing.T) {
 		t.Fatalf("nil cache diverged from full read")
 	}
 }
+
+func TestParseCacheRevisedSessions(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CODEX_HOME", root)
+	for _, tt := range []struct {
+		path, first, second string
+	}{
+		{"sessions/2026/12/16/rollout-test.jsonl",
+			`{"type":"session_meta","payload":{"id":"test","source":"cli"}}
+{"type":"turn_context","payload":{"model":"a"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}}`,
+			`{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":20,"output_tokens":3,"total_tokens":23}}}}`},
+		{"brain/w/.system_generated/logs/transcript_full.jsonl",
+			`{"step_index":0,"type":"PLANNER_RESPONSE","model":"a"}`,
+			`{"step_index":1,"type":"PLANNER_RESPONSE","model":"b"}`},
+	} {
+		path := filepath.Join(root, tt.path)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		cache := NewParseCache(1 << 20)
+		for _, data := range []string{tt.first, tt.second} {
+			appendBytes(t, path, []byte(data+"\n"))
+			got, err := cache.ParseFile(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := cc.ReadFile(t.Context(), path)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: cached parse of %d entries differs from full read of %d: %v", path, len(got), len(want), err)
+			}
+		}
+	}
+}

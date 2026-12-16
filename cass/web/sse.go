@@ -15,6 +15,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"github.com/tmc/cc/cass/service"
 	"github.com/tmc/cc/ccpaths"
+	"github.com/tmc/cc/internal/opencoderead"
 )
 
 // Event is a server-sent event.
@@ -208,15 +209,19 @@ func (fw *FileWatcher) Start(ctx context.Context) {
 
 	oh, err := ccpaths.OpenCodeHome()
 	if err == nil && oh != "" {
+		// Watch the database and its WAL without walking unrelated
+		// directories such as logs and package caches.
+		if err := fw.w.Add(oh); err != nil && !os.IsNotExist(err) {
+			fw.log.Warn("watch dir", "path", oh, "err", err)
+		}
 		opencodeRoot := filepath.Join(oh, "storage")
 		if err := fw.addDirRecursive(opencodeRoot); err != nil {
 			fw.log.Warn("watch dir", "path", opencodeRoot, "err", err)
 		}
 	}
 
-	ph, err := ccpaths.PiHome()
-	if err == nil && ph != "" {
-		piRoot := filepath.Join(ph, "sessions")
+	piRoot, err := ccpaths.SessionsRoot("pi")
+	if err == nil && piRoot != "" {
 		if err := fw.addDirRecursive(piRoot); err != nil {
 			fw.log.Warn("watch dir", "path", piRoot, "err", err)
 		}
@@ -339,6 +344,9 @@ func isSessionWatchFile(path string) bool {
 	if strings.HasSuffix(path, ".jsonl") {
 		return true
 	}
+	if _, _, ok := opencoderead.DatabasePath(strings.TrimSuffix(path, "-wal")); ok {
+		return true
+	}
 	p := filepath.ToSlash(path)
 	return strings.Contains(p, "/storage/session/") && strings.HasPrefix(filepath.Base(path), "ses_") && strings.HasSuffix(path, ".json") ||
 		strings.Contains(p, "/storage/message/") && strings.HasSuffix(path, ".json") ||
@@ -346,6 +354,9 @@ func isSessionWatchFile(path string) bool {
 }
 
 func opencodeParentSessionPath(path string) string {
+	if file, _, ok := opencoderead.DatabasePath(strings.TrimSuffix(path, "-wal")); ok {
+		return file
+	}
 	p := filepath.ToSlash(path)
 	switch {
 	case strings.Contains(p, "/storage/session/"):
