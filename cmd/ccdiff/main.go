@@ -2,14 +2,11 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 
-	"github.com/tmc/cc"
 	"github.com/tmc/cc/ccpaths"
 	"github.com/tmc/cc/internal/sessionargs"
 )
@@ -57,7 +54,7 @@ func run() error {
 	var writes []writeOp
 
 	for _, r := range readers {
-		entries, err := entriesFromReader(r)
+		entries, err := sessionargs.ReadAll(context.Background(), r)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 			continue
@@ -67,50 +64,23 @@ func run() error {
 			if !e.Timestamp.IsZero() {
 				ts = e.Timestamp.Local().Format("15:04:05")
 			}
-			if e.Message == nil {
+			if e.Message == nil || e.Type == "api-request-blob" {
 				continue
 			}
 			for _, tu := range e.Message.ToolUses() {
-				switch tu.Name {
-				case "Edit":
-					var inp struct {
-						FilePath  string `json:"file_path"`
-						OldString string `json:"old_string"`
-						NewString string `json:"new_string"`
-					}
-					json.Unmarshal(tu.Input, &inp)
-					if inp.FilePath == "" {
-						continue
-					}
-					if *pathFlag != "" && !strings.Contains(inp.FilePath, *pathFlag) {
-						continue
-					}
-					edits = append(edits, editOp{
-						file:      inp.FilePath,
-						oldString: inp.OldString,
-						newString: inp.NewString,
-						ts:        ts,
-					})
-				case "Write":
-					if !*writesFlag {
-						continue
-					}
-					var inp struct {
-						FilePath string `json:"file_path"`
-						Content  string `json:"content"`
-					}
-					json.Unmarshal(tu.Input, &inp)
-					if inp.FilePath == "" {
-						continue
-					}
-					if *pathFlag != "" && !strings.Contains(inp.FilePath, *pathFlag) {
-						continue
-					}
-					writes = append(writes, writeOp{
-						file:    inp.FilePath,
-						content: inp.Content,
-						ts:      ts,
-					})
+				if tu.Name != "Edit" && tu.Name != "MultiEdit" && !(tu.Name == "Write" && *writesFlag) {
+					continue
+				}
+				path := tu.InputPath()
+				if path == "" || !strings.Contains(path, *pathFlag) {
+					continue
+				}
+				if tu.Name == "Write" {
+					writes = append(writes, writeOp{file: path, content: tu.WriteContent(), ts: ts})
+					continue
+				}
+				for _, ed := range tu.TextEdits() {
+					edits = append(edits, editOp{file: path, oldString: ed.Old, newString: ed.New, ts: ts})
 				}
 			}
 		}
@@ -182,16 +152,4 @@ func printDiffs(edits []editOp, writes []writeOp) error {
 		fmt.Println()
 	}
 	return nil
-}
-
-func entriesFromReader(r io.Reader) ([]cc.Entry, error) {
-	if f, ok := r.(*os.File); ok && f != os.Stdin {
-		return cc.ReadFile(context.Background(), f.Name())
-	}
-	rd := cc.NewReader(context.Background(), r)
-	var entries []cc.Entry
-	for rd.Next() {
-		entries = append(entries, rd.Entry())
-	}
-	return entries, rd.Err()
 }

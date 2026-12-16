@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -127,6 +126,10 @@ func inferSourceAgent(path string, entries []cc.Entry) string {
 		switch {
 		case e.Source == "antigravity":
 			return "antigravity"
+		case e.Source == "gemini":
+			return "gemini-cli"
+		case e.Source == "pi":
+			return "pi"
 		case e.Source == "opencode":
 			return "opencode"
 		case e.Originator == "codex_cli_rs" || e.Source == "cli":
@@ -154,75 +157,7 @@ func inferSourceAgent(path string, entries []cc.Entry) string {
 }
 
 func readSessionEntries(path string) ([]cc.Entry, error) {
-	if strings.HasSuffix(path, ".json") && strings.HasPrefix(filepath.Base(path), "session-") {
-		return readGeminiSessionJSON(path)
-	}
 	return cc.ReadFile(context.Background(), path)
-}
-
-func readGeminiSessionJSON(path string) ([]cc.Entry, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var sess struct {
-		SessionID string `json:"sessionId"`
-		Messages  []struct {
-			ID        string          `json:"id"`
-			Timestamp string          `json:"timestamp"`
-			Type      string          `json:"type"`
-			Content   json.RawMessage `json:"content"`
-			Model     string          `json:"model"`
-			Tokens    struct {
-				Input  int `json:"input"`
-				Output int `json:"output"`
-				Cached int `json:"cached"`
-			} `json:"tokens"`
-		} `json:"messages"`
-	}
-	if err := json.Unmarshal(b, &sess); err != nil {
-		return nil, err
-	}
-
-	entries := make([]cc.Entry, 0, len(sess.Messages))
-	for i, m := range sess.Messages {
-		if cc.ExtractAnyText(m.Content) == "" {
-			continue
-		}
-		role := "assistant"
-		if m.Type == "user" {
-			role = "user"
-		}
-		ts, _ := time.Parse(time.RFC3339, m.Timestamp)
-		id := m.ID
-		if id == "" {
-			id = fmt.Sprintf("m-%d", i+1)
-		}
-		e := cc.Entry{
-			Type:      "message",
-			SessionID: sess.SessionID,
-			UUID:      id,
-			Timestamp: ts,
-			Message: &cc.Message{
-				ID:      id,
-				Role:    role,
-				Content: m.Content,
-				Model:   m.Model,
-			},
-		}
-		if role == "assistant" {
-			e.Message.Usage = &cc.Usage{
-				InputTokens:          m.Tokens.Input,
-				OutputTokens:         m.Tokens.Output,
-				CacheReadInputTokens: m.Tokens.Cached,
-			}
-		}
-		entries = append(entries, e)
-	}
-	sort.SliceStable(entries, func(i, j int) bool {
-		return entries[i].Timestamp.Before(entries[j].Timestamp)
-	})
-	return entries, nil
 }
 
 func buildHandoff(sourcePath, sourceAgent, targetAgent, launchBin string, entries []cc.Entry, sum cc.SessionSummary, contextN, commandsN, filesN int) handoffData {
@@ -250,7 +185,7 @@ func buildHandoff(sourcePath, sourceAgent, targetAgent, launchBin string, entrie
 	commands := dedupList{}
 
 	for _, e := range entries {
-		if e.Message == nil {
+		if e.Message == nil || e.Type == "api-request-blob" {
 			continue
 		}
 		blocks := e.Message.ContentBlocks()
@@ -277,14 +212,16 @@ func buildHandoff(sourcePath, sourceAgent, targetAgent, launchBin string, entrie
 
 		for _, tu := range e.Message.ToolUses() {
 			switch tu.Name {
-			case "Write", "Edit", "MultiEdit", "write_to_file", "replace_file_content", "multi_replace_file_content":
-				if fp := fieldString(tu.Input, "file_path", "filePath", "path", "TargetFile"); fp != "" {
+			case "Write", "Edit", "MultiEdit", "NotebookEdit", "write_to_file", "replace_file_content", "multi_replace_file_content":
+				if fp := tu.InputPath(); fp != "" {
 					files.Add(fp)
+				}
+			case "apply_patch":
+				for _, p := range cc.ApplyPatchPaths(tu.PatchText()) {
+					files.Add(p)
 				}
 			case "Bash", "run_command":
 				if cmd := tu.BashCommand(); cmd != "" {
-					commands.Add(truncateLine(cmd, 220))
-				} else if cmd := fieldString(tu.Input, "command", "CommandLine"); cmd != "" {
 					commands.Add(truncateLine(cmd, 220))
 				}
 			}
@@ -428,21 +365,6 @@ func runOutput(name string, args ...string) string {
 		return ""
 	}
 	return string(b)
-}
-
-func fieldString(raw json.RawMessage, keys ...string) string {
-	var m map[string]any
-	if json.Unmarshal(raw, &m) != nil {
-		return ""
-	}
-	for _, k := range keys {
-		if v, ok := m[k]; ok {
-			if s, ok := v.(string); ok {
-				return s
-			}
-		}
-	}
-	return ""
 }
 
 type dedupList struct {

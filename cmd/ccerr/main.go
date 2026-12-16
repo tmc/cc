@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 
@@ -50,7 +49,7 @@ func run() error {
 
 	var errs []ErrRecord
 	for _, r := range readers {
-		entries, err := entriesFromReader(r)
+		entries, err := sessionargs.ReadAll(context.Background(), r)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 			continue
@@ -109,6 +108,9 @@ func run() error {
 
 func findErrors(e cc.Entry) []ErrRecord {
 	var errs []ErrRecord
+	if e.Type == "api-request-blob" {
+		return nil
+	}
 
 	// Check for user rejections / interruptions.
 	if e.Type == "user" && e.Message != nil {
@@ -146,8 +148,15 @@ func findErrors(e cc.Entry) []ErrRecord {
 	}
 
 	// Check for API errors.
-	if e.Type == "system" && e.Content != "" && containsError(e.Content) {
-		errs = append(errs, ErrRecord{Kind: "api-error", Message: truncate(e.Content, 200)})
+	if e.IsAPIErrorMessage || e.Type == "system" && containsError(e.Content) {
+		text := e.Content
+		if text == "" && e.Message != nil {
+			text = e.Message.TextContent()
+		}
+		if text == "" && e.Antigravity != nil {
+			text = e.Antigravity.Error
+		}
+		errs = append(errs, ErrRecord{Kind: "api-error", Message: truncate(text, 200)})
 	}
 
 	return errs
@@ -170,16 +179,4 @@ func truncate(s string, n int) string {
 		return s[:n] + "..."
 	}
 	return s
-}
-
-func entriesFromReader(r io.Reader) ([]cc.Entry, error) {
-	if f, ok := r.(*os.File); ok && f != os.Stdin {
-		return cc.ReadFile(context.Background(), f.Name())
-	}
-	rd := cc.NewReader(context.Background(), r)
-	var entries []cc.Entry
-	for rd.Next() {
-		entries = append(entries, rd.Entry())
-	}
-	return entries, rd.Err()
 }

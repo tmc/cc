@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -42,7 +41,7 @@ func run() error {
 	}()
 
 	for _, r := range readers {
-		entries, err := entriesFromReader(r)
+		entries, err := sessionargs.ReadAll(context.Background(), r)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 			continue
@@ -55,19 +54,10 @@ func run() error {
 	return nil
 }
 
-func entriesFromReader(r io.Reader) ([]cc.Entry, error) {
-	if f, ok := r.(*os.File); ok && f != os.Stdin {
-		return cc.ReadFile(context.Background(), f.Name())
-	}
-	rd := cc.NewReader(context.Background(), r)
-	var entries []cc.Entry
-	for rd.Next() {
-		entries = append(entries, rd.Entry())
-	}
-	return entries, rd.Err()
-}
-
 func printEntry(e cc.Entry, prevTime *time.Time) {
+	if e.Type == "api-request-blob" {
+		return
+	}
 	ts := ""
 	gap := ""
 	if !e.Timestamp.IsZero() {
@@ -79,6 +69,11 @@ func printEntry(e cc.Entry, prevTime *time.Time) {
 			}
 		}
 		*prevTime = e.Timestamp
+	}
+
+	if e.Type == "system" && e.Subtype == "model_switch" {
+		fmt.Printf("\033[90m%s\033[0m%s  MODEL NOTICE  %s\n", ts, gap, e.TurnModel)
+		return
 	}
 
 	// Compact boundary: show as visual divider.
@@ -152,21 +147,16 @@ func printEntry(e cc.Entry, prevTime *time.Time) {
 			return
 		}
 		blocks := e.Message.ContentBlocks()
-		if blocks == nil {
-			// Plain text content.
-			text := e.Message.TextContent()
-			if text != "" {
-				if *briefFlag {
-					fmt.Printf("\033[33m%s\033[0m%s  \033[1mASST\033[0m  %s\n", ts, gap, truncate(text, 100))
-				} else {
-					fmt.Printf("\033[33m%s\033[0m%s  \033[1;33m◀ ASSISTANT\033[0m\n", ts, gap)
-					printWrapped(text, 120)
-				}
-			}
-			return
-		}
-
 		var textParts []string
+		if blocks == nil {
+			if text := e.Message.TextContent(); text != "" {
+				textParts = append(textParts, text)
+			}
+		}
+		model := ""
+		if e.Message.Model != "" {
+			model = fmt.Sprintf("  \033[2m(%s)\033[0m", shortModel(e.Message.Model))
+		}
 		var tools []string
 		for _, b := range blocks {
 			switch b.Type {
@@ -188,13 +178,9 @@ func printEntry(e cc.Entry, prevTime *time.Time) {
 			if len(tools) > 0 {
 				toolStr = fmt.Sprintf(" [%s]", strings.Join(tools, ", "))
 			}
-			fmt.Printf("\033[33m%s\033[0m%s  \033[1mASST\033[0m  %s%s\n", ts, gap, parts, toolStr)
+			fmt.Printf("\033[33m%s\033[0m%s  \033[1mASST\033[0m%s  %s%s\n", ts, gap, model, parts, toolStr)
 		} else {
-			fmt.Printf("\033[33m%s\033[0m%s  \033[1;33m◀ ASSISTANT\033[0m", ts, gap)
-			if e.Message.Model != "" {
-				fmt.Printf("  \033[2m(%s)\033[0m", shortModel(e.Message.Model))
-			}
-			fmt.Println()
+			fmt.Printf("\033[33m%s\033[0m%s  \033[1;33m◀ ASSISTANT\033[0m%s\n", ts, gap, model)
 			if len(textParts) > 0 {
 				printWrapped(strings.Join(textParts, "\n"), 120)
 			}
@@ -249,31 +235,10 @@ func attachmentText(a *cc.Attachment) string {
 func fmtToolUse(b cc.ContentBlock) string {
 	switch b.Name {
 	case "Bash":
-		var inp struct {
-			Command     string `json:"command"`
-			Description string `json:"description,omitempty"`
-		}
-		json.Unmarshal(b.Input, &inp)
-		cmd := truncate(strings.Join(strings.Fields(inp.Command), " "), 80)
+		cmd := truncate(strings.Join(strings.Fields(b.BashCommand()), " "), 80)
 		return fmt.Sprintf("Bash: $ %s", cmd)
-	case "Edit":
-		var inp struct {
-			FilePath string `json:"file_path"`
-		}
-		json.Unmarshal(b.Input, &inp)
-		return fmt.Sprintf("Edit: %s", ccpaths.ShortPath(inp.FilePath))
-	case "Write":
-		var inp struct {
-			FilePath string `json:"file_path"`
-		}
-		json.Unmarshal(b.Input, &inp)
-		return fmt.Sprintf("Write: %s", ccpaths.ShortPath(inp.FilePath))
-	case "Read":
-		var inp struct {
-			FilePath string `json:"file_path"`
-		}
-		json.Unmarshal(b.Input, &inp)
-		return fmt.Sprintf("Read: %s", ccpaths.ShortPath(inp.FilePath))
+	case "Edit", "MultiEdit", "NotebookEdit", "Write", "Read", "View":
+		return fmt.Sprintf("%s: %s", b.Name, ccpaths.ShortPath(b.InputPath()))
 	case "Grep":
 		var inp struct {
 			Pattern string `json:"pattern"`
@@ -350,10 +315,11 @@ func printWrapped(s string, width int) {
 	}
 }
 
+var claudeDate = regexp.MustCompile(`-[0-9]{8}$`)
+
 func shortModel(m string) string {
-	m = strings.TrimPrefix(m, "claude-")
-	if i := strings.LastIndex(m, "-"); i > 10 {
-		m = m[:i]
+	if name, ok := strings.CutPrefix(m, "claude-"); ok {
+		return claudeDate.ReplaceAllString(name, "")
 	}
 	return m
 }
