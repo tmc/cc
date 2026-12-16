@@ -1,13 +1,16 @@
 package collector
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/tmc/cc/cass/store"
 	"github.com/tmc/cc/ccpaths"
+	"github.com/tmc/cc/ccswarm"
 )
 
 // teamConfigJSON matches the shape of ~/.claude/teams/<name>/config.json.
@@ -36,7 +39,8 @@ type teamMemberJSON struct {
 }
 
 // ScanTeamConfigs reads all ~/.claude/teams/*/config.json and ~/.gemini/teams/*/config.json files and returns
-// parsed TeamConfig records. Pass an empty root to use the default location.
+// parsed TeamConfig records. Pass an empty root to use the default locations,
+// which also include Antigravity swarm rosters.
 func ScanTeamConfigs(root string) ([]store.TeamConfig, error) {
 	var roots []string
 	if root == "" {
@@ -77,7 +81,70 @@ func ScanTeamConfigs(root string) ([]store.TeamConfig, error) {
 			configs = append(configs, tc)
 		}
 	}
+	if root == "" {
+		configs = append(configs, antigravitySwarmConfigs(context.Background(), ccswarm.Options{})...)
+	}
 	return configs, nil
+}
+
+// antigravitySwarmConfigs converts Antigravity swarm rosters to team
+// configs. The team name is the swarm ID, matching the TeamName the
+// Antigravity reader stamps on member sessions, and the lead session is
+// the coordinator's ag- session.
+func antigravitySwarmConfigs(ctx context.Context, opts ccswarm.Options) []store.TeamConfig {
+	opts.Backend = "antigravity"
+	swarms, err := ccswarm.Discover(ctx, opts)
+	if err != nil {
+		return nil
+	}
+	configs := make([]store.TeamConfig, 0, len(swarms))
+	for _, s := range swarms {
+		membersJSON := "[]"
+		if b, err := json.Marshal(s.Members); err == nil {
+			membersJSON = string(b)
+		}
+		members := make([]store.TeamMember, 0, len(s.Members))
+		for i, m := range s.Members {
+			// A member's workspace may list several paths; the first is
+			// where it works.
+			cwd, _, _ := strings.Cut(m.Workspace, ",")
+			if cwd = strings.TrimSpace(cwd); cwd == "" {
+				cwd = s.Workspace
+			}
+			// Agent IDs follow Claude Code's name@team form, with the
+			// coordinator as team-lead, so team link nodes resolve.
+			agentName := m.Name
+			if m.Role == "coordinator" {
+				agentName = "team-lead"
+			}
+			members = append(members, store.TeamMember{
+				TeamName:    s.ID,
+				Ordinal:     i,
+				AgentID:     agentName + "@" + s.ID,
+				Name:        m.Name,
+				AgentType:   m.Role,
+				Model:       m.Model,
+				Prompt:      m.Task,
+				BackendType: "antigravity",
+				IsActive:    !m.Killed,
+				CWD:         cwd,
+			})
+		}
+		var created int64
+		if !s.CreatedAt.IsZero() {
+			created = s.CreatedAt.Unix()
+		}
+		configs = append(configs, store.TeamConfig{
+			Name:          s.ID,
+			LeadSessionID: "ag-" + s.CoordinatorID,
+			LeadAgentID:   "team-lead@" + s.ID,
+			Description:   s.Title,
+			CreatedAt:     created,
+			MembersJSON:   membersJSON,
+			Members:       members,
+		})
+	}
+	return configs
 }
 
 func parseTeamConfig(path string) (store.TeamConfig, error) {

@@ -48,6 +48,10 @@ const tsFormat = "2006-01-02T15:04:05Z07:00"
 // Requires a non-empty teammate_id.
 var teammateMessagePattern = regexp.MustCompile(`<teammate-message\s+teammate_id="([^"]+)"`)
 
+// boardMentionPattern matches @member mentions in Antigravity swarm board
+// posts. Members are addressed by name; the coordinator as @coordinator.
+var boardMentionPattern = regexp.MustCompile("(?:^|[\\s(\\[,;:`*_\"'])@([A-Za-z][A-Za-z0-9_-]*)")
+
 // teammateSummaryPattern extracts the summary attribute from teammate-message tags.
 var teammateSummaryPattern = regexp.MustCompile(`<teammate-message\s+teammate_id="([^"]+)"[^>]*\bsummary="([^"]*)"`)
 
@@ -157,6 +161,17 @@ func ExtractStats(entries []cc.Entry) cass.SessionStats {
 					s.TeamTaskOps++
 				case "send_input":
 					s.TeamInboxSends++
+				// Antigravity swarm tools.
+				case "swarm":
+					if swarmAction(b.Input) == "add" {
+						s.TeamMembersSpawned++
+					} else {
+						s.TeamTaskOps++
+					}
+				case "post_message":
+					s.TeamInboxSends++
+				case "read_board", "swarm_wait":
+					s.TeamInboxReads++
 				}
 			}
 		}
@@ -338,6 +353,51 @@ func ExtractTeamLinks(entries []cc.Entry) []cass.SessionLink {
 								Timestamp:     ts,
 							})
 						}
+					}
+				case "swarm":
+					// Antigravity swarm member spawn.
+					if swarmAction(b.Input) != "add" {
+						break
+					}
+					name := extractTaskMemberName(b.Input)
+					if name != "" && !seen["team-spawn:"+name] {
+						seen["team-spawn:"+name] = true
+						links = append(links, cass.SessionLink{
+							SourceSession: sender,
+							TargetSession: name,
+							Kind:          "team",
+							Action:        "team-spawn",
+							TeamName:      teamName,
+							Timestamp:     ts,
+						})
+					}
+				case "post_message":
+					// Antigravity board post; @mentions address members.
+					text := extractPostText(b.Input)
+					for _, m := range boardMentionPattern.FindAllStringSubmatch(text, -1) {
+						recipient := m[1]
+						if recipient == "coordinator" {
+							// The swarm coordinator is the team lead.
+							recipient = "team-lead"
+						}
+						key := "team-message:" + sender + ":" + recipient
+						if recipient == sender || seen[key] {
+							continue
+						}
+						seen[key] = true
+						summary := text
+						if len(summary) > 200 {
+							summary = summary[:200] + "..."
+						}
+						links = append(links, cass.SessionLink{
+							SourceSession: sender,
+							TargetSession: recipient,
+							Kind:          "team",
+							Action:        "team-message",
+							Text:          summary,
+							TeamName:      teamName,
+							Timestamp:     ts,
+						})
 					}
 				case "SendMessage", "AgentMessage":
 					// Message to another agent.
@@ -577,4 +637,26 @@ func countLines(s string) int {
 		return 0
 	}
 	return strings.Count(s, "\n") + 1
+}
+
+// swarmAction returns the action of an Antigravity swarm tool call.
+func swarmAction(raw json.RawMessage) string {
+	var obj struct {
+		Action string `json:"action"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		return obj.Action
+	}
+	return ""
+}
+
+// extractPostText returns the text of an Antigravity post_message call.
+func extractPostText(raw json.RawMessage) string {
+	var obj struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		return obj.Text
+	}
+	return ""
 }

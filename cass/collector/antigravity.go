@@ -198,8 +198,13 @@ func (c *Antigravity) parseBrainSession(dir string) (cass.Session, error) {
 	// Override turns with our computed count to keep consistency
 	stats.Turns = turns
 
+	swarm, inSwarm := antigravityread.SwarmMembership(dir)
 	links := ExtractLinks(entries)
+	if inSwarm {
+		links = append(links, swarmTeamLinks(entries, swarm.Members)...)
+	}
 	skills := ExtractSkills(entries, c.Name())
+	teamName, agentName, isTeamLead := ClassifyTeamRole(entries)
 
 	meta := map[string]any{
 		"brain_id": filepath.Base(dir),
@@ -215,6 +220,12 @@ func (c *Antigravity) parseBrainSession(dir string) (cass.Session, error) {
 	}
 
 	meta["artifact_count"] = len(messages)
+	if inSwarm {
+		meta["swarm_id"] = swarm.SwarmID
+		meta["swarm_title"] = swarm.Title
+		meta["swarm_member"] = swarm.Name
+		meta["swarm_role"] = swarm.Role
+	}
 
 	// Preserve legacy artifacts list for compatibility with existing DB queries
 	var artifacts []map[string]string
@@ -272,6 +283,9 @@ func (c *Antigravity) parseBrainSession(dir string) (cass.Session, error) {
 		Stats:      stats,
 		Usage:      cass.UsageEvents(ccusage.FromEntries(c.Name(), entries)),
 		Metadata:   meta,
+		TeamName:   teamName,
+		AgentName:  agentName,
+		IsTeamLead: isTeamLead,
 	}, nil
 }
 
@@ -445,4 +459,23 @@ func antigravityTitle(entries []cc.Entry, dir string) string {
 		}
 	}
 	return filepath.Base(dir)
+}
+
+// swarmTeamLinks returns the team links of a swarm member's session,
+// keeping only board mentions that name a roster member.
+func swarmTeamLinks(entries []cc.Entry, roster []string) []cass.SessionLink {
+	known := map[string]bool{"team-lead": true}
+	for _, name := range roster {
+		if name != "coordinator" {
+			known[name] = true
+		}
+	}
+	var links []cass.SessionLink
+	for _, l := range ExtractTeamLinks(entries) {
+		if l.Action == "team-message" && !known[l.TargetSession] {
+			continue
+		}
+		links = append(links, l)
+	}
+	return links
 }
