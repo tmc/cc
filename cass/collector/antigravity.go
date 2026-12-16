@@ -14,6 +14,7 @@ import (
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/cass"
 	"github.com/tmc/cc/ccpaths"
+	"github.com/tmc/cc/ccswarm"
 	"github.com/tmc/cc/ccusage"
 	"github.com/tmc/cc/internal/antigravityread"
 )
@@ -262,6 +263,10 @@ func (c *Antigravity) parseBrainSession(dir string) (cass.Session, error) {
 	if len(subagents) > 0 {
 		stats.SubagentSpawns = len(subagents)
 	}
+	if inSwarm && swarm.Role == "coordinator" {
+		// Swarm spawns are counted as TeamMembersSpawned, not SubagentSpawns.
+		subagents = append(subagents, antigravitySwarmRuns(context.Background(), dir, id)...)
+	}
 
 	durationSecs := stats.DurationSecs
 	if durationSecs == 0 && !sum.FirstTime.IsZero() && !sum.LastTime.IsZero() {
@@ -478,4 +483,47 @@ func swarmTeamLinks(entries []cc.Entry, roster []string) []cass.SessionLink {
 		links = append(links, l)
 	}
 	return links
+}
+
+// antigravitySwarmRuns returns a subagent run for each worker of the swarm
+// coordinated from coordinatorDir, so a coordinator's session lists its
+// members the way it lists invoke_subagent children.
+func antigravitySwarmRuns(ctx context.Context, coordinatorDir, parentID string) []cass.SubagentRun {
+	sw, err := ccswarm.Read(ctx, coordinatorDir, ccswarm.Options{Backend: "antigravity"})
+	if err != nil {
+		return nil
+	}
+	var runs []cass.SubagentRun
+	for _, m := range sw.Members {
+		if m.Role == "coordinator" || m.SessionPath == "" {
+			continue
+		}
+		entries, err := cc.ReadFile(ctx, m.SessionPath)
+		if err != nil {
+			continue
+		}
+		desc := m.Name
+		if m.Task != "" {
+			desc += ": " + m.Task
+		}
+		workspace, _, _ := strings.Cut(m.Workspace, ",")
+		if workspace = strings.TrimSpace(workspace); workspace == "" {
+			workspace = sw.Workspace
+		}
+		run := cass.SubagentRun{
+			AgentID:         m.ConversationID,
+			ParentSessionID: parentID,
+			Workspace:       workspace,
+			AgentType:       "swarm-" + m.Role,
+			Description:     desc,
+			Model:           m.Model,
+			Status:          "unknown",
+			SourcePath:      m.SessionPath,
+			EntryCount:      len(entries),
+		}
+		populateRunFromEntries(&run, entries)
+		runs = append(runs, run)
+	}
+	sort.Slice(runs, func(i, j int) bool { return runs[i].StartedAt.Before(runs[j].StartedAt) })
+	return runs
 }

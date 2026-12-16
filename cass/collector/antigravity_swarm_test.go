@@ -65,6 +65,22 @@ func TestAntigravitySwarmSessions(t *testing.T) {
 		}
 	}
 
+	if lead.Stats.SubagentSpawns != 0 {
+		t.Errorf("coordinator SubagentSpawns = %d, want 0 (swarm adds are team spawns)", lead.Stats.SubagentSpawns)
+	}
+	runs := make(map[string]cass.SubagentRun)
+	for _, r := range lead.Subagents {
+		runs[r.AgentID] = r
+	}
+	fp := runs["00000004-1111-4111-8111-000000000004"]
+	if fp.AgentType != "swarm-worker" || fp.Description != "interface-reviewer: Check the API" ||
+		fp.ParentSessionID != "ag-"+agySwarmID || fp.EntryCount == 0 {
+		t.Errorf("interface-reviewer run = %+v", fp)
+	}
+	if len(lead.Subagents) != 2 {
+		t.Errorf("coordinator has %d subagent runs, want 2 (interface-reviewer, tester)", len(lead.Subagents))
+	}
+
 	worker, err := c.parseBrainSession(filepath.Join(agySwarmBrain, "00000004-1111-4111-8111-000000000004"))
 	if err != nil {
 		t.Fatal(err)
