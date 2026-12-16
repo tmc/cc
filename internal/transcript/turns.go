@@ -29,6 +29,7 @@ type Step struct {
 	More      int      `json:"more,omitempty"`    // result lines cut from Output
 	Failed    bool     `json:"failed,omitempty"`  // the tool reported an error
 	Pending   bool     `json:"pending,omitempty"` // no result recorded yet
+	Model     string   `json:"model,omitempty"`   // response model
 	Agent     string   `json:"agent,omitempty"`   // subagent ID for sidechain work
 	Items     []string `json:"items,omitempty"`   // explored items or question lines
 	ToolUseID string   `json:"tool_use_id,omitempty"`
@@ -49,7 +50,7 @@ func Turns(entries []ccmodel.Entry, opts TurnsOptions) []Turn {
 	if st.User == "" {
 		st = ClaudeStyle
 	}
-	entries = FoldScriptErrors(placeRequestPrompts(entries))
+	entries = FoldScriptErrors(PlaceRequestPrompts(entries))
 
 	var turns []Turn
 	cur := func() *Turn {
@@ -66,6 +67,11 @@ func Turns(entries []ccmodel.Entry, opts TurnsOptions) []Turn {
 
 	for _, e := range entries {
 		if e.Type == "system" {
+			if notice := systemNotice(e); notice != "" {
+				closeExplore()
+				add(Step{Kind: "notice", Agent: e.AgentID, Text: notice})
+				continue
+			}
 			switch e.Subtype {
 			case "compact_boundary":
 				closeExplore()
@@ -155,7 +161,14 @@ func Turns(entries []ccmodel.Entry, opts TurnsOptions) []Turn {
 			if e.IsSidechain {
 				agent = e.AgentID
 			}
-			for _, blk := range e.Message.ContentBlocks() {
+			model := responseModel(e)
+			if explore >= 0 {
+				last := cur().Steps[explore]
+				if last.Agent != agent || last.Model != model {
+					closeExplore()
+				}
+			}
+			for _, blk := range assistantBlocks(e.Message) {
 				switch blk.Type {
 				case "text":
 					if blk.Text == "" {
@@ -166,7 +179,7 @@ func Turns(entries []ccmodel.Entry, opts TurnsOptions) []Turn {
 					if e.IsAPIErrorMessage {
 						kind = "error"
 					}
-					add(Step{Kind: kind, Text: blk.Text, Agent: agent})
+					add(Step{Kind: kind, Text: blk.Text, Agent: agent, Model: model})
 				case "thinking":
 					txt := blk.Thinking
 					if txt == "" {
@@ -176,11 +189,11 @@ func Turns(entries []ccmodel.Entry, opts TurnsOptions) []Turn {
 						continue
 					}
 					closeExplore()
-					add(Step{Kind: "thinking", Text: txt, Agent: agent})
+					add(Step{Kind: "thinking", Text: txt, Agent: agent, Model: model})
 				case "tool_use":
 					if IsScriptError(blk.ID) {
 						closeExplore()
-						add(Step{Kind: "error", Text: "REPL script error", Agent: agent})
+						add(Step{Kind: "error", Text: "REPL script error", Agent: agent, Model: model})
 						continue
 					}
 					if blk.Name == "AskUserQuestion" || blk.Name == "ask_question" {
@@ -189,7 +202,7 @@ func Turns(entries []ccmodel.Entry, opts TurnsOptions) []Turn {
 						for _, q := range parseQuestions(blk.Input) {
 							items = append(items, q.question)
 						}
-						add(Step{Kind: "questions", Items: items, Agent: agent, ToolUseID: blk.ID})
+						add(Step{Kind: "questions", Items: items, Agent: agent, Model: model, ToolUseID: blk.ID})
 						pending[blk.ID] = [2]int{len(turns) - 1, len(cur().Steps) - 1}
 						continue
 					}
@@ -200,7 +213,7 @@ func Turns(entries []ccmodel.Entry, opts TurnsOptions) []Turn {
 					if st.Explore && cmd != "" {
 						if items, ok := exploreItems(cmd); ok {
 							if explore < 0 {
-								add(Step{Kind: "explore", Agent: agent})
+								add(Step{Kind: "explore", Agent: agent, Model: model})
 								explore = len(cur().Steps) - 1
 							}
 							t := cur()
@@ -211,11 +224,11 @@ func Turns(entries []ccmodel.Entry, opts TurnsOptions) []Turn {
 					closeExplore()
 					line, name := callLine(blk, cmd, st)
 					add(Step{Kind: "tool", Tool: name, Title: line, Command: cmd, Pending: true,
-						Agent: agent, ToolUseID: blk.ID})
+						Agent: agent, Model: model, ToolUseID: blk.ID})
 					pending[blk.ID] = [2]int{len(turns) - 1, len(cur().Steps) - 1}
 				case "image":
 					closeExplore()
-					add(Step{Kind: "image", Agent: agent})
+					add(Step{Kind: "image", Agent: agent, Model: model})
 				}
 			}
 		}
@@ -307,28 +320,33 @@ func stripTag(s, tag string) string {
 	}
 }
 
-// placeRequestPrompts returns entries with request blobs moved into
+// PlaceRequestPrompts returns entries with request blobs moved into
 // conversation order. Recent Claude Code versions record a person's prompt
 // only as an api-request-blob, written wherever the harness flushed it;
 // the api-request entry that sent it lists its hash in Tail at the right
 // point in the session. Blobs holding prompts the session lacks take the
 // place of that api-request entry; all other blobs repeat entries the
 // session already has and are dropped.
-func placeRequestPrompts(entries []ccmodel.Entry) []ccmodel.Entry {
+func PlaceRequestPrompts(entries []ccmodel.Entry) []ccmodel.Entry {
 	have := make(map[string]bool) // prompts the session records as entries
 	for _, e := range entries {
 		if e.Type == "user" && e.Message != nil && !e.Message.IsToolResultOnly() {
 			have[promptText(e.Message)] = true
 		}
 	}
+	hasBlobs := false
 	blobs := make(map[string]ccmodel.Entry)
 	for _, e := range entries {
-		if e.Type == "api-request-blob" && e.Hash != "" && e.Message != nil &&
+		if e.Type != "api-request-blob" {
+			continue
+		}
+		hasBlobs = true
+		if e.Hash != "" && e.Message != nil &&
 			e.Message.Role == "user" && !e.Message.IsToolResultOnly() {
 			blobs[e.Hash] = e
 		}
 	}
-	if len(blobs) == 0 {
+	if !hasBlobs {
 		return entries
 	}
 	out := make([]ccmodel.Entry, 0, len(entries))

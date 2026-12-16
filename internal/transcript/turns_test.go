@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -122,5 +123,54 @@ func TestResultBodyClipsRunes(t *testing.T) {
 	}
 	if !strings.HasSuffix(first, "…") || more != 1 {
 		t.Errorf("got suffix %q more %d, want … and 1", first[len(first)-3:], more)
+	}
+}
+
+func ExamplePlaceRequestPrompts() {
+	m := &ccmodel.Message{Role: "user", Content: json.RawMessage(`"Hello"`)}
+	entries := []ccmodel.Entry{
+		{Type: "api-request-blob", Hash: "h", Message: m},
+		{Type: "api-request", Tail: []string{"h"}},
+		{Type: "api-request", Tail: []string{"h"}},
+	}
+	for _, e := range PlaceRequestPrompts(entries) {
+		fmt.Println(e.Message.Role, string(e.Message.Content))
+	}
+	// Output:
+	// user "Hello"
+}
+
+func TestResponseModels(t *testing.T) {
+	head, read := 10, 9
+	reply := func(agent, model string) ccmodel.Entry {
+		return ccmodel.Entry{Type: "assistant", AgentID: agent, SessionID: "s", IsSidechain: true,
+			Message: &ccmodel.Message{Role: "assistant", Model: model, Content: json.RawMessage(`"answer"`)}}
+	}
+	entries := []ccmodel.Entry{
+		reply("one", "a"), reply("two", "b"),
+		{Type: "system", Subtype: "model_switch", AgentID: "one", TurnModel: "c"},
+		{Type: "system", Subtype: "quota_warning", AgentID: "one", TurnModel: "c", Antigravity: &ccmodel.AntigravityStep{QuotaRemaining: "10%", QuotaResets: "noon"}},
+		reply("one", "a"),
+		{Type: "system", Subtype: "board_reminder", AgentID: "one", Antigravity: &ccmodel.AntigravityStep{BoardHead: &head, LastReadSeq: &read}},
+		reply("one", "d"),
+	}
+	rendered := Render(entries, Options{Width: 100})
+	if strings.Count(rendered, " → ") != 1 || !strings.Contains(rendered, "Model a → d") {
+		t.Errorf("model transitions:\n%s", rendered)
+	}
+	turns := Turns(entries, TurnsOptions{})
+	if len(turns) != 1 || len(turns[0].Steps) != len(entries) {
+		t.Fatalf("turns: %+v", turns)
+	}
+	for i, want := range []string{"a", "b", "", "", "a", "", "d"} {
+		s := turns[0].Steps[i]
+		if s.Model != want || s.Agent != entries[i].AgentID {
+			t.Errorf("step %d = %+v", i, s)
+		}
+	}
+	for i, want := range map[int]string{2: "Model notice for c", 3: "10% remaining", 5: "Board head #10, read through #9"} {
+		if !strings.Contains(turns[0].Steps[i].Text, want) || !strings.Contains(rendered, want) {
+			t.Errorf("missing %q in step %d or:\n%s", want, i, rendered)
+		}
 	}
 }

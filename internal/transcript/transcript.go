@@ -97,8 +97,9 @@ func Render(entries []ccmodel.Entry, opts Options) string {
 		st.ResultRows, st.ResultTail = 0, 0
 		st.Explore = false
 	}
-	entries = FoldScriptErrors(placeRequestPrompts(entries))
+	entries = FoldScriptErrors(PlaceRequestPrompts(entries))
 	var b strings.Builder
+	models := make(map[[2]string]string)
 	hidden := make(map[string]bool) // tool_use IDs whose results are folded away
 	inExplore := false
 	// leaveExplore closes an open Explored group with the blank line the
@@ -111,6 +112,14 @@ func Render(entries []ccmodel.Entry, opts Options) string {
 	}
 	for _, e := range entries {
 		if e.Type == "system" {
+			if notice := systemNotice(e); notice != "" {
+				leaveExplore()
+				if e.AgentID != "" {
+					notice = e.AgentID + " · " + notice
+				}
+				fmt.Fprintf(&b, "%s\n\n", dimStyle.Render("✻ "+wrap(notice, opts.Width-2, "  ")))
+				continue
+			}
 			switch e.Subtype {
 			case "compact_boundary":
 				leaveExplore()
@@ -197,7 +206,15 @@ func Render(entries []ccmodel.Entry, opts Options) string {
 				leaveExplore()
 				fmt.Fprintf(&b, "%s%s subagent %s\n", prefix, dimStyle.Render(st.Asst), e.AgentID)
 			}
-			for _, blk := range e.Message.ContentBlocks() {
+			if model := responseModel(e); model != "" {
+				key := [2]string{e.SessionID, e.AgentID}
+				if last := models[key]; last != "" && last != model {
+					leaveExplore()
+					fmt.Fprintf(&b, "%s%s\n", prefix, dimStyle.Render("✻ Model "+last+" → "+model))
+				}
+				models[key] = model
+			}
+			for _, blk := range assistantBlocks(e.Message) {
 				switch blk.Type {
 				case "text":
 					leaveExplore()
@@ -568,12 +585,12 @@ func callLine(blk ccmodel.ContentBlock, cmd string, st Style) (line, name string
 	detail := cmd
 	if detail == "" {
 		detail = primaryArg(blk.Input)
+		if detail == "" {
+			detail = agyDetail(blk.Input)
+		}
 		if detail != "" {
 			detail += lineRange(blk.Input, st)
 		}
-	}
-	if detail == "" {
-		detail = agyDetail(blk.Input)
 	}
 	if detail == "" {
 		detail = collapse(string(blk.Input), 120)
@@ -595,10 +612,17 @@ func callLine(blk ccmodel.ContentBlock, cmd string, st Style) (line, name string
 // the harness shows: " · lines 1-15" for Claude, ":1-15" for pi.
 func lineRange(input json.RawMessage, st Style) string {
 	var f struct {
-		Offset int `json:"offset"`
-		Limit  int `json:"limit"`
+		Offset             int `json:"offset"`
+		Limit              int `json:"limit"`
+		StartLine, EndLine int
 	}
-	if err := json.Unmarshal(input, &f); err != nil || f.Limit <= 0 {
+	if err := json.Unmarshal(input, &f); err != nil {
+		return ""
+	}
+	if f.StartLine > 0 && f.EndLine >= f.StartLine {
+		return fmt.Sprintf(" · lines %d-%d", f.StartLine, f.EndLine)
+	}
+	if f.Limit <= 0 {
 		return ""
 	}
 	start := max(f.Offset, 1)
@@ -655,7 +679,7 @@ func primaryArg(input json.RawMessage) string {
 	if err := json.Unmarshal(input, &fields); err != nil {
 		return ""
 	}
-	for _, key := range []string{"file_path", "path", "pattern", "query", "url", "skill", "description", "prompt", "subject"} {
+	for _, key := range []string{"file_path", "filePath", "notebook_path", "path", "pattern", "query", "url", "skill", "description", "prompt", "subject"} {
 		if v, ok := fields[key].(string); ok && v != "" {
 			return v
 		}
@@ -809,4 +833,52 @@ func collapse(s string, max int) string {
 		return s[:max] + "…"
 	}
 	return s
+}
+
+// A response starts a new model run only when the harness actually
+// recorded an assistant response from that model.
+func responseModel(e ccmodel.Entry) string {
+	if e.IsAPIErrorMessage || e.IsVirtual || e.IsCompactSummary || e.Message.Model == "<synthetic>" {
+		return ""
+	}
+	return e.Message.Model
+}
+
+func assistantBlocks(m *ccmodel.Message) []ccmodel.ContentBlock {
+	blocks := m.ContentBlocks()
+	if blocks == nil {
+		var s string
+		if json.Unmarshal(m.Content, &s) == nil && s != "" {
+			blocks = []ccmodel.ContentBlock{{Type: "text", Text: s}}
+		}
+	}
+	return blocks
+}
+
+func systemNotice(e ccmodel.Entry) string {
+	switch e.Subtype {
+	case "model_switch":
+		if e.TurnModel != "" {
+			return "Model notice for " + e.TurnModel
+		}
+	case "quota_warning":
+		if a := e.Antigravity; a != nil {
+			return fmt.Sprintf("Low quota for %s (%s remaining, resets %s)", e.TurnModel, a.QuotaRemaining, a.QuotaResets)
+		}
+	case "board_reminder":
+		if a := e.Antigravity; a != nil && a.BoardHead != nil {
+			text := fmt.Sprintf("Board head #%d", *a.BoardHead)
+			if a.LastReadSeq != nil {
+				text += fmt.Sprintf(", read through #%d", *a.LastReadSeq)
+			}
+			return text
+		}
+	case "system_message":
+		if a := e.Antigravity; a != nil && a.Sender != "" && a.Sender != "system" && !strings.Contains(a.Sender, "/task-") {
+			if _, text, ok := strings.Cut(e.Content, " content="); ok {
+				return "Message from " + a.Sender + "\n" + strings.TrimSuffix(text, "\n</SYSTEM_MESSAGE>")
+			}
+		}
+	}
+	return ""
 }
