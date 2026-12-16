@@ -147,7 +147,9 @@ func readClaudeTeamDir(ctx context.Context, teamDir string, opts Options) (*Swar
 		ID:            name,
 		Title:         title,
 		Backend:       "claude",
+		Directory:     teamDir,
 		CoordinatorID: cfg.LeadAgentID,
+		LeadSessionID: cfg.LeadSessionID,
 		Workspace:     workspace,
 		CreatedAt:     createdAt,
 		UpdatedAt:     updatedAt,
@@ -181,16 +183,19 @@ func readClaudeInboxes(inboxesDir string) ([]Message, error) {
 			if im.Timestamp != "" {
 				t, _ = time.Parse(time.RFC3339Nano, im.Timestamp)
 			}
-			var kind string
+			kind := im.Type
 			if sm := ccinboxstore.ParseMessage(im); sm != nil {
 				kind = sm.Type
 			}
 			msgs = append(msgs, Message{
-				Agent: im.From,
-				Text:  im.Text,
-				Kind:  kind,
-				Time:  t,
-				To:    to,
+				Agent:   im.From,
+				Text:    im.Text,
+				Kind:    kind,
+				Time:    t,
+				To:      to,
+				ID:      im.MsgID,
+				Read:    &im.Read,
+				Summary: im.Summary, Color: im.Color, Version: im.MsgV,
 			})
 		}
 	}

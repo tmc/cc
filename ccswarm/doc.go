@@ -6,10 +6,14 @@
 // teamwork teams (stored under ~/.claude/teams/<name> and
 // ~/.claude/tasks/<name>) into a single read-only [Swarm] model.
 //
-// An Antigravity swarm lives in its coordinator's brain directory:
+// An Antigravity swarm lives in its coordinator's brain directory. It has
 // swarm.json, members.json (the roster), board.jsonl (the message board)
 // and plan.json (the coordinator's goal, per-member tasks and threads),
 // plus one subagents/<conversation-id>.json per member recording its
 // runtime state and workspace. Plan tasks are reported as [Swarm.Tasks]
-// owned by the member they name.
+// owned by the member they name. Other descriptors can identify agents
+// launched by invoke_subagent outside the roster. [Swarm.Participants]
+// iterates over both groups.
+//
+// [Options.Inbox] includes deliveries and read state.
 package ccswarm

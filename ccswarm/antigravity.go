@@ -15,6 +15,7 @@ import (
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/ccpaths"
 	"github.com/tmc/cc/cctaskstore"
+	"github.com/tmc/cc/internal/antigravityread"
 )
 
 type agSwarmJSON struct {
@@ -76,7 +77,7 @@ type agSubagent struct {
 		Role     string `json:"role"`
 	} `json:"subagentDescriptor"`
 	State          string   `json:"state"`
-	SpawnStepIndex int      `json:"spawnStepIndex"`
+	SpawnStepIndex *int     `json:"spawnStepIndex"`
 	WorkspaceURIs  []string `json:"workspaceUris"`
 }
 
@@ -188,8 +189,10 @@ func readAntigravityDir(ctx context.Context, dir string, opts Options) (*Swarm, 
 	}
 
 	lastPost := make(map[string]int)
+	var head int
 	updatedAt := createdAt
 	for _, m := range msgs {
+		head = max(head, m.Seq)
 		if m.Seq > lastPost[m.Agent] {
 			lastPost[m.Agent] = m.Seq
 		}
@@ -226,26 +229,32 @@ func readAntigravityDir(ctx context.Context, dir string, opts Options) (*Swarm, 
 			model = m.DesiredModel
 		}
 		mem := Member{
-			Name:           name,
-			Role:           m.Role,
-			ConversationID: m.ConversationID,
-			SessionPath:    sp,
-			State:          m.DesiredState,
-			Model:          model,
-			AppliedModel:   m.AppliedModel,
-			WorkspaceMode:  m.WorkspaceMode,
-			Workspace:      m.Workspace,
-			Phase:          m.Phase,
-			WakeMode:       m.WakeMode,
-			Killed:         m.Killed,
-			LastReadSeq:    m.LastReadSeq,
-			LastPostSeq:    lastPost[name],
-			AddedBy:        m.AddedBy,
-			Task:           plan.Tasks[name],
+			Name:               name,
+			Role:               m.Role,
+			ConversationID:     m.ConversationID,
+			SessionPath:        sp,
+			State:              m.DesiredState,
+			Model:              model,
+			DesiredModel:       m.DesiredModel,
+			AppliedModel:       m.AppliedModel,
+			WorkspaceMode:      m.WorkspaceMode,
+			Workspace:          m.Workspace,
+			Phase:              m.Phase,
+			WakeMode:           m.WakeMode,
+			WaitSince:          m.WaitSince,
+			LastNudgedSeq:      m.LastNudgedSeq,
+			LastParkBlockedSeq: m.LastParkBlockedSeq,
+			Killed:             m.Killed,
+			LastReadSeq:        m.LastReadSeq,
+			LastPostSeq:        lastPost[name],
+			AddedBy:            m.AddedBy,
+			Task:               plan.Tasks[name],
 		}
 		if sub, ok := subagents[m.ConversationID]; ok {
 			mem.Liveness = strings.ToLower(strings.TrimPrefix(sub.State, "SUBAGENT_STATE_"))
 			mem.ParentID = id
+			mem.SpawnStep = sub.SpawnStepIndex
+			delete(subagents, m.ConversationID)
 			if mem.Workspace == "" {
 				mem.Workspace = fileURIsToPaths(sub.WorkspaceURIs)
 			}
@@ -281,10 +290,49 @@ func readAntigravityDir(ctx context.Context, dir string, opts Options) (*Swarm, 
 
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].ID < tasks[j].ID })
 
+	// invoke_subagent creates a descriptor without adding anyone to
+	// the board. Its role is a label and can be shared by several calls.
+	var extra []Member
+	labels := make(map[string]int)
+	for _, m := range members {
+		labels[m.Name]++
+	}
+	for _, sub := range subagents {
+		labels[sub.SubagentDescriptor.Role]++
+	}
+	for child, sub := range subagents {
+		if child == coordinatorID || child == "" || child == "." || child == ".." || filepath.Base(child) != child {
+			continue
+		}
+		name := sub.SubagentDescriptor.Role
+		if name == "" {
+			name = child
+		} else if labels[name] > 1 {
+			name += " (" + child + ")"
+		}
+		extra = append(extra, Member{
+			Name: name, Role: "subagent", SubagentType: sub.SubagentDescriptor.TypeName,
+			ParentID: coordinatorID, ConversationID: child, SpawnStep: sub.SpawnStepIndex,
+			SessionPath: resolveAntigravitySession(searchRoots, child), Workspace: fileURIsToPaths(sub.WorkspaceURIs),
+			Liveness: strings.ToLower(strings.TrimPrefix(sub.State, "SUBAGENT_STATE_")),
+		})
+	}
+	sort.Slice(extra, func(i, j int) bool {
+		a, b := extra[i].SpawnStep, extra[j].SpawnStep
+		if (a == nil) != (b == nil) {
+			return b == nil
+		}
+		if a != nil && *a != *b {
+			return *a < *b
+		}
+		return extra[i].ConversationID < extra[j].ConversationID
+	})
 	return &Swarm{
+		Subagents:       extra,
 		ID:              id,
 		Title:           mf.Title,
 		Backend:         "antigravity",
+		Directory:       brainDir,
 		CoordinatorID:   coordinatorID,
 		CoordinatorPath: coordinatorPath,
 		Workspace:       resolveAntigravityWorkspace(ctx, coordinatorPath, members),
@@ -294,6 +342,7 @@ func readAntigravityDir(ctx context.Context, dir string, opts Options) (*Swarm, 
 		UpdatedAt:       updatedAt,
 		Members:         members,
 		Messages:        msgs,
+		BoardHead:       head,
 		Tasks:           tasks,
 	}, nil
 }
@@ -397,24 +446,31 @@ func readAntigravityBoard(path string) ([]Message, error) {
 
 	var msgs []Message
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	sc.Buffer(make([]byte, 0, 64*1024), cc.MaxLineSize)
+	n := 0
 	for sc.Scan() {
+		n++
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
 			continue
 		}
 		var bl agBoardLine
 		if err := json.Unmarshal([]byte(line), &bl); err != nil {
-			continue
+			return nil, fmt.Errorf("read board %s:%d: %w", path, n, err)
 		}
-		msgs = append(msgs, Message{
+		if bl.Seq <= 0 || bl.Agent == "" {
+			return nil, fmt.Errorf("read board %s:%d: missing sequence or agent", path, n)
+		}
+		m := Message{
 			Seq:       bl.Seq,
 			Agent:     bl.Agent,
 			Text:      bl.Text,
 			Kind:      bl.Kind,
 			Time:      parseBoardTime(bl.Time),
 			RequestID: bl.RequestID,
-		})
+		}
+		m.parseTags()
+		msgs = append(msgs, m)
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("ccswarm: scan board.jsonl: %w", err)
@@ -441,19 +497,15 @@ func parseBoardTime(s string) time.Time {
 }
 
 func resolveAntigravitySession(brainRoots []string, convID string) string {
-	if convID == "" {
+	if convID == "" || convID == "." || convID == ".." || filepath.Base(convID) != convID {
 		return ""
 	}
 	for _, root := range brainRoots {
 		if root == "" {
 			continue
 		}
-		logsDir := filepath.Join(root, convID, ".system_generated", "logs")
-		for _, name := range []string{"transcript_full.jsonl", "transcript.jsonl"} {
-			p := filepath.Join(logsDir, name)
-			if _, err := os.Stat(p); err == nil {
-				return p
-			}
+		if p, _ := antigravityread.TranscriptFile(filepath.Join(root, convID)); p != "" {
+			return p
 		}
 	}
 	return ""
