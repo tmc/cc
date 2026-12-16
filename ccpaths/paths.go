@@ -127,14 +127,7 @@ func OpenCodeHome() (string, error) {
 // pi accepts that form.
 func PiHome() (string, error) {
 	if d := os.Getenv("PI_CODING_AGENT_DIR"); d != "" {
-		if d == "~" || strings.HasPrefix(d, "~/") {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return "", err
-			}
-			return filepath.Join(home, strings.TrimPrefix(d[1:], "/")), nil
-		}
-		return d, nil
+		return expandPiPath(d)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -227,4 +220,15 @@ func (d *segmentDecoder) viable(path string) bool {
 		}
 	}
 	return false
+}
+
+func expandPiPath(d string) (string, error) {
+	if d == "~" || strings.HasPrefix(d, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, strings.TrimPrefix(d[1:], "/")), nil
+	}
+	return d, nil
 }
