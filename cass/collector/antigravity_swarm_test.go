@@ -122,3 +122,28 @@ func TestAntigravitySwarmConfigs(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractFileStatsArgShapes(t *testing.T) {
+	tests := []struct {
+		name     string
+		in       string
+		wantPath string
+		wantNew  string
+	}{
+		{"claude edit", `{"file_path":"/a.go","old_string":"x","new_string":"y"}`, "/a.go", "y"},
+		{"agy read_file", `{"Path":"/b.go","StartLine":1,"EndLine":9}`, "/b.go", ""},
+		{"agy edit_file", `{"Path":"/c.go","Target":"x","Replacement":"y\nz"}`, "/c.go", "y\nz"},
+		{"agy edit_file edits", `{"Path":"/d.go","Edits":[{"Target":"a","Replacement":"b"},{"Target":"c","Replacement":"d"}]}`, "/d.go", "b\nd"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := []byte(tt.in)
+			if got := extractFilePath(raw); got != tt.wantPath {
+				t.Errorf("extractFilePath = %q, want %q", got, tt.wantPath)
+			}
+			if got := extractNewString(raw); got != tt.wantNew {
+				t.Errorf("extractNewString = %q, want %q", got, tt.wantNew)
+			}
+		})
+	}
+}

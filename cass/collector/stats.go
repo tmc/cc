@@ -109,7 +109,7 @@ func ExtractStats(entries []cc.Entry) cass.SessionStats {
 				s.ToolBreakdown[b.Name]++
 
 				switch b.Name {
-				case "Read":
+				case "Read", "View": // View: Antigravity and Gemini CLI reads
 					fp := extractFilePath(b.Input)
 					if fp != "" {
 						filesRead[fp] = true
@@ -562,14 +562,20 @@ func countTeamCommands(cmd string, s *cass.SessionStats) {
 	}
 }
 
+// extractFilePath returns the file a tool call reads or writes: file_path
+// for Claude Code, Path for Antigravity.
 func extractFilePath(raw json.RawMessage) string {
 	var obj struct {
 		FilePath string `json:"file_path"`
+		Path     string `json:"Path"`
 	}
-	if json.Unmarshal(raw, &obj) == nil {
+	if json.Unmarshal(raw, &obj) != nil {
+		return ""
+	}
+	if obj.FilePath != "" {
 		return obj.FilePath
 	}
-	return ""
+	return obj.Path
 }
 
 func extractContent(raw json.RawMessage) string {
@@ -582,14 +588,30 @@ func extractContent(raw json.RawMessage) string {
 	return ""
 }
 
+// extractNewString returns the text an edit inserts: new_string for
+// Claude Code, Replacement or each Edits[].Replacement for Antigravity.
 func extractNewString(raw json.RawMessage) string {
 	var obj struct {
-		NewString string `json:"new_string"`
+		NewString   string `json:"new_string"`
+		Replacement string `json:"Replacement"`
+		Edits       []struct {
+			Replacement string `json:"Replacement"`
+		} `json:"Edits"`
 	}
-	if json.Unmarshal(raw, &obj) == nil {
+	if json.Unmarshal(raw, &obj) != nil {
+		return ""
+	}
+	if obj.NewString != "" {
 		return obj.NewString
 	}
-	return ""
+	if obj.Replacement != "" {
+		return obj.Replacement
+	}
+	var parts []string
+	for _, e := range obj.Edits {
+		parts = append(parts, e.Replacement)
+	}
+	return strings.Join(parts, "\n")
 }
 
 func extractTaskTeamName(raw json.RawMessage) string {
