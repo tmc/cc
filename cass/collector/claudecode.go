@@ -173,7 +173,7 @@ func (c *ClaudeCode) parseSession(ctx context.Context, config cass.ScanConfig, p
 	// Build normalized messages.
 	var messages []cass.Message
 	for _, e := range entries {
-		if e.Message == nil {
+		if e.Message == nil || e.Type == "api-request-blob" {
 			continue
 		}
 		text := e.Message.TextContent()
@@ -183,6 +183,7 @@ func (c *ClaudeCode) parseSession(ctx context.Context, config cass.ScanConfig, p
 		msg := cass.Message{
 			ID:        e.UUID,
 			Role:      e.Message.Role,
+			Model:     e.Message.Model,
 			Content:   text,
 			CreatedAt: e.Timestamp,
 		}
@@ -217,6 +218,7 @@ func (c *ClaudeCode) parseSession(ctx context.Context, config cass.ScanConfig, p
 	}
 	if sum.Model != "" {
 		meta["model"] = sum.Model
+		meta["model_history"] = sum.ModelHistory
 	}
 	if sum.Version != "" {
 		meta["version"] = sum.Version

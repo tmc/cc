@@ -352,7 +352,12 @@ func cursorMessageFromObject(obj map[string]any) (cass.Message, bool) {
 	if role == "" || content == "" {
 		return cass.Message{}, false
 	}
+	var model string
+	if role == "assistant" {
+		model = firstCursorString(body, "model", "modelId", "modelName")
+	}
 	return cass.Message{
+		Model:     model,
 		ID:        firstCursorString(body, "id", "messageId", "bubbleId", "uuid"),
 		Role:      role,
 		Content:   content,
@@ -480,7 +485,11 @@ func cursorSessionFromCandidate(dbPath, workspace string, modTime time.Time, tab
 	if idHint != "" {
 		session.Metadata["cursor_session_id"] = idHint
 	}
+	var history []string
 	for _, msg := range session.Messages {
+		if msg.Model != "" && (len(history) == 0 || history[len(history)-1] != msg.Model) {
+			history = append(history, msg.Model)
+		}
 		if msg.Role == "user" {
 			session.Stats.Turns++
 		}
@@ -492,6 +501,10 @@ func cursorSessionFromCandidate(dbPath, workspace string, modTime time.Time, tab
 				session.EndedAt = msg.CreatedAt
 			}
 		}
+	}
+	if len(history) > 0 {
+		session.Metadata["model_history"] = history
+		session.Metadata["model"] = history[len(history)-1]
 	}
 	if session.StartedAt.IsZero() {
 		session.StartedAt = modTime

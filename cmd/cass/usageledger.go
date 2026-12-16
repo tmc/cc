@@ -16,6 +16,7 @@ import (
 
 // ledgerEntry is the part of one transcript line the unfolded sum needs.
 type ledgerEntry struct {
+	Type        string    `json:"type"`
 	Timestamp   time.Time `json:"timestamp"`
 	IsSidechain bool      `json:"isSidechain"`
 	Message     *struct {
@@ -71,7 +72,7 @@ func transcriptSums(ctx context.Context, loc *time.Location) (byDay map[string]m
 				continue
 			}
 			var e ledgerEntry
-			if json.Unmarshal(line, &e) != nil || e.Message == nil || e.Message.Usage == nil {
+			if json.Unmarshal(line, &e) != nil || e.Type == "api-request-blob" || e.Message == nil || e.Message.Usage == nil {
 				continue
 			}
 			if e.IsSidechain {

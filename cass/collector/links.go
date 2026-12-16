@@ -138,12 +138,9 @@ func extractItermSessionID(entries []cc.Entry) string {
 }
 
 func extractBashCommand(raw json.RawMessage) string {
-	// Bash tool input is {"command": "..."} or might be a string.
-	var obj struct {
-		Command string `json:"command"`
-	}
-	if json.Unmarshal(raw, &obj) == nil && obj.Command != "" {
-		return obj.Command
+	b := cc.ContentBlock{Type: "tool_use", Name: "Bash", Input: raw}
+	if cmd := b.BashCommand(); cmd != "" {
+		return cmd
 	}
 	var s string
 	if json.Unmarshal(raw, &s) == nil {

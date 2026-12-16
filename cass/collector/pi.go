@@ -17,7 +17,8 @@ import (
 //
 // pi stores one session per file under
 // <agent-dir>/sessions/<encoded-project>/<timestamp>_<uuid>.jsonl, where the
-// agent dir is ~/.pi/agent by default or PI_CODING_AGENT_DIR if set. The files
+// agent dir is ~/.pi/agent by default or PI_CODING_AGENT_DIR if set.
+// PI_CODING_AGENT_SESSION_DIR overrides the entire path. The files
 // are normalized to the canonical cc.Entry shape by cc.ReadFile, so this
 // collector is thin: it discovers the files and assembles a cass.Session from
 // the shared summary/stats/links helpers.
@@ -151,6 +152,7 @@ func (c *Pi) parseSession(ctx context.Context, config cass.ScanConfig, path stri
 		messages = append(messages, cass.Message{
 			ID:        e.UUID,
 			Role:      e.Message.Role,
+			Model:     e.Message.Model,
 			Content:   text,
 			CreatedAt: e.Timestamp,
 		})
@@ -166,6 +168,7 @@ func (c *Pi) parseSession(ctx context.Context, config cass.ScanConfig, path stri
 	}
 	if sum.Model != "" {
 		meta["model"] = sum.Model
+		meta["model_history"] = sum.ModelHistory
 	}
 	if len(links) > 0 {
 		meta["session_links"] = links
@@ -196,9 +199,5 @@ func (c *Pi) root() (string, error) {
 	if c.Root != "" {
 		return c.Root, nil
 	}
-	home, err := ccpaths.PiHome()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, "sessions"), nil
+	return ccpaths.SessionsRoot("pi")
 }

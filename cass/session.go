@@ -48,6 +48,7 @@ type Session struct {
 type Message struct {
 	ID        string    `json:"id,omitempty"`
 	Role      string    `json:"role"`
+	Model     string    `json:"model,omitempty"` // recorded on this response, independent of the session default
 	Content   string    `json:"content"`
 	CreatedAt time.Time `json:"created_at"`
 	Snippets  []Snippet `json:"snippets,omitempty"`

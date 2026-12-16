@@ -77,7 +77,7 @@ func ExtractStats(entries []cc.Entry) cass.SessionStats {
 		if e.ToolUseResult != nil && e.ToolUseResult.Status == "async_launched" && e.ToolUseResult.RunID != "" {
 			s.WorkflowAsyncRuns++
 		}
-		if e.Message == nil {
+		if e.Message == nil || e.Type == "api-request-blob" {
 			continue
 		}
 
@@ -110,22 +110,28 @@ func ExtractStats(entries []cc.Entry) cass.SessionStats {
 
 				switch b.Name {
 				case "Read", "View": // View: Antigravity and Gemini CLI reads
-					fp := extractFilePath(b.Input)
+					fp := b.InputPath()
 					if fp != "" {
 						filesRead[fp] = true
 					}
 				case "Write":
-					fp := extractFilePath(b.Input)
+					fp := b.InputPath()
 					if fp != "" {
 						filesWritten[fp] = true
 					}
-					s.LinesWritten += countLines(extractContent(b.Input))
-				case "Edit":
-					fp := extractFilePath(b.Input)
+					s.LinesWritten += countLines(b.WriteContent())
+				case "Edit", "MultiEdit", "NotebookEdit":
+					fp := b.InputPath()
 					if fp != "" {
 						filesEdited[fp] = true
 					}
-					s.LinesWritten += countLines(extractNewString(b.Input))
+					for _, edit := range b.TextEdits() {
+						s.LinesWritten += countLines(edit.New)
+					}
+				case "apply_patch":
+					for _, path := range cc.ApplyPatchPaths(b.PatchText()) {
+						filesEdited[path] = true
+					}
 				case "Task":
 					s.SubagentSpawns++
 					// Check if this Task spawns a team member.
@@ -168,7 +174,7 @@ func ExtractStats(entries []cc.Entry) cass.SessionStats {
 					} else {
 						s.TeamTaskOps++
 					}
-				case "post_message":
+				case "post_message", "send_message":
 					s.TeamInboxSends++
 				case "read_board", "swarm_wait":
 					s.TeamInboxReads++
@@ -278,7 +284,7 @@ func ClassifyTeamRole(entries []cc.Entry) (teamName, agentName string, isLead bo
 		}
 
 		// Check for TeamCreate tool use (definitive lead signal).
-		if e.Message != nil && e.Message.Role == "assistant" {
+		if e.Message != nil && e.Message.Role == "assistant" && e.Type != "api-request-blob" {
 			for _, b := range e.Message.ContentBlocks() {
 				if b.Type == "tool_use" && b.Name == "TeamCreate" {
 					hasTeamCreate = true
@@ -320,7 +326,7 @@ func ExtractTeamLinks(entries []cc.Entry) []cass.SessionLink {
 	}
 
 	for _, e := range entries {
-		if e.Message == nil {
+		if e.Message == nil || e.Type == "api-request-blob" {
 			continue
 		}
 
@@ -399,7 +405,7 @@ func ExtractTeamLinks(entries []cc.Entry) []cass.SessionLink {
 							Timestamp:     ts,
 						})
 					}
-				case "SendMessage", "AgentMessage":
+				case "SendMessage", "AgentMessage", "send_message":
 					// Message to another agent.
 					recipient := extractRecipient(b.Input)
 					if recipient != "" {
@@ -407,6 +413,10 @@ func ExtractTeamLinks(entries []cc.Entry) []cass.SessionLink {
 						if !seen[key] {
 							seen[key] = true
 							summary := extractSummary(b.Input)
+							if b.Name == "send_message" {
+								// The direct body can be private. Do not copy it into the graph.
+								summary = "direct message"
+							}
 							if len(summary) > 200 {
 								summary = summary[:200] + "..."
 							}
@@ -560,58 +570,6 @@ func countTeamCommands(cmd string, s *cass.SessionStats) {
 			s.TeamSpawns += n
 		}
 	}
-}
-
-// extractFilePath returns the file a tool call reads or writes: file_path
-// for Claude Code, Path for Antigravity.
-func extractFilePath(raw json.RawMessage) string {
-	var obj struct {
-		FilePath string `json:"file_path"`
-		Path     string `json:"Path"`
-	}
-	if json.Unmarshal(raw, &obj) != nil {
-		return ""
-	}
-	if obj.FilePath != "" {
-		return obj.FilePath
-	}
-	return obj.Path
-}
-
-func extractContent(raw json.RawMessage) string {
-	var obj struct {
-		Content string `json:"content"`
-	}
-	if json.Unmarshal(raw, &obj) == nil {
-		return obj.Content
-	}
-	return ""
-}
-
-// extractNewString returns the text an edit inserts: new_string for
-// Claude Code, Replacement or each Edits[].Replacement for Antigravity.
-func extractNewString(raw json.RawMessage) string {
-	var obj struct {
-		NewString   string `json:"new_string"`
-		Replacement string `json:"Replacement"`
-		Edits       []struct {
-			Replacement string `json:"Replacement"`
-		} `json:"Edits"`
-	}
-	if json.Unmarshal(raw, &obj) != nil {
-		return ""
-	}
-	if obj.NewString != "" {
-		return obj.NewString
-	}
-	if obj.Replacement != "" {
-		return obj.Replacement
-	}
-	var parts []string
-	for _, e := range obj.Edits {
-		parts = append(parts, e.Replacement)
-	}
-	return strings.Join(parts, "\n")
 }
 
 func extractTaskTeamName(raw json.RawMessage) string {

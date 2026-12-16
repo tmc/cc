@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tmc/cc"
 	"github.com/tmc/cc/cass"
 	"github.com/tmc/cc/ccswarm"
 )
@@ -153,12 +154,16 @@ func TestExtractFileStatsArgShapes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			raw := []byte(tt.in)
-			if got := extractFilePath(raw); got != tt.wantPath {
-				t.Errorf("extractFilePath = %q, want %q", got, tt.wantPath)
+			b := cc.ContentBlock{Input: []byte(tt.in)}
+			if got := b.InputPath(); got != tt.wantPath {
+				t.Errorf("InputPath = %q, want %q", got, tt.wantPath)
 			}
-			if got := extractNewString(raw); got != tt.wantNew {
-				t.Errorf("extractNewString = %q, want %q", got, tt.wantNew)
+			var parts []string
+			for _, edit := range b.TextEdits() {
+				parts = append(parts, edit.New)
+			}
+			if got := strings.Join(parts, "\n"); got != tt.wantNew {
+				t.Errorf("edits = %q, want %q", got, tt.wantNew)
 			}
 		})
 	}

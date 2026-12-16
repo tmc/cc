@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/tmc/cc"
@@ -97,13 +96,16 @@ func (c *GeminiCLI) scanDir(ctx context.Context, root string, config cass.ScanCo
 			return ctx.Err()
 		}
 		if info.IsDir() {
+			if path != root && filepath.Base(filepath.Dir(path)) == "chats" {
+				return filepath.SkipDir
+			}
 			switch info.Name() {
 			case "subagents", ".git":
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !isGeminiSessionFile(path) {
+		if !isGeminiSessionFile(path) || geminiread.Superseded(path) {
 			return nil
 		}
 		if !config.Since.IsZero() && info.ModTime().Before(config.Since) {
@@ -168,6 +170,7 @@ func (c *GeminiCLI) parseSession(ctx context.Context, config cass.ScanConfig, pa
 		msg := cass.Message{
 			ID:        e.UUID,
 			Role:      e.Message.Role,
+			Model:     e.Message.Model,
 			Content:   text,
 			CreatedAt: e.Timestamp,
 		}
@@ -179,6 +182,20 @@ func (c *GeminiCLI) parseSession(ctx context.Context, config cass.ScanConfig, pa
 	}
 
 	id := sessionID(path)
+	var runs []cass.SubagentRun
+	if geminiread.IsSessionPath(path) && filepath.Base(filepath.Dir(path)) == "chats" && sum.SessionID != "" && filepath.Base(sum.SessionID) == sum.SessionID {
+		if info, err := os.Stat(filepath.Join(filepath.Dir(path), sum.SessionID)); err == nil && info.IsDir() {
+			children, err := cc.Subagents(ctx, path)
+			if err != nil {
+				return cass.Session{}, err
+			}
+			for _, child := range children {
+				run := cass.SubagentRun{ParentSessionID: id, AgentID: child.AgentID, ToolUseID: child.ToolUseID, SourcePath: child.SourcePath, Workspace: workspace, Status: "unknown", EntryCount: len(child.Entries)}
+				populateRunFromEntries(&run, child.Entries)
+				runs = append(runs, run)
+			}
+		}
+	}
 
 	links := ExtractLinks(entries)
 	stats := ExtractStats(entries)
@@ -187,11 +204,15 @@ func (c *GeminiCLI) parseSession(ctx context.Context, config cass.ScanConfig, pa
 	links = append(links, teamLinks...)
 
 	meta := map[string]any{}
+	if geminiread.IsSessionPath(path) && sum.SessionID != "" {
+		meta["native_session_id"] = sum.SessionID
+	}
 	if sum.GitBranch != "" {
 		meta["git_branch"] = sum.GitBranch
 	}
 	if sum.Model != "" {
 		meta["model"] = sum.Model
+		meta["model_history"] = sum.ModelHistory
 	}
 	if sum.Version != "" {
 		meta["version"] = sum.Version
@@ -213,6 +234,7 @@ func (c *GeminiCLI) parseSession(ctx context.Context, config cass.ScanConfig, pa
 		Title:      titleFromSummary(sum),
 		Workspace:  workspace,
 		SourcePath: path,
+		Subagents:  runs,
 		StartedAt:  sum.FirstTime,
 		EndedAt:    sum.LastTime,
 		Messages:   messages,
@@ -227,7 +249,7 @@ func (c *GeminiCLI) parseSession(ctx context.Context, config cass.ScanConfig, pa
 }
 
 func (c *GeminiCLI) readEntries(ctx context.Context, config cass.ScanConfig, path string) ([]cc.Entry, string, error) {
-	if strings.HasSuffix(path, ".json") {
+	if geminiread.IsSessionPath(path) {
 		entries, err := geminiread.ReadFile(ctx, path)
 		if err != nil {
 			return nil, "", err
@@ -235,13 +257,8 @@ func (c *GeminiCLI) readEntries(ctx context.Context, config cass.ScanConfig, pat
 		var workspace string
 		if len(entries) > 0 {
 			workspace = entries[0].CWD
-			if entries[0].Type == "session_meta" {
-				entries = entries[1:]
-			}
 		}
-		sort.SliceStable(entries, func(i, j int) bool {
-			return entries[i].Timestamp.Before(entries[j].Timestamp)
-		})
+		// A JSONL patch can explicitly reorder messages.
 		return entries, workspace, nil
 	}
 
@@ -294,7 +311,7 @@ func (c *GeminiCLI) roots() ([]string, error) {
 
 	addDir(filepath.Join(gh, "projects"))
 
-	// Gemini CLI stores chats under ~/.gemini/tmp/<project>/chats/session-*.json.
+	// Gemini CLI stores chats and subagents under ~/.gemini/tmp/<project>/chats.
 	tmpRoot := filepath.Join(gh, "tmp")
 	if entries, err := os.ReadDir(tmpRoot); err == nil {
 		for _, e := range entries {

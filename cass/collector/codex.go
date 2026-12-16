@@ -135,6 +135,7 @@ func (c *Codex) parseSession(ctx context.Context, config cass.ScanConfig, path s
 		return cass.Session{}, fmt.Errorf("empty session: %s", path)
 	}
 
+	entries = cc.OwnEntries(entries)
 	sum := cc.Summarize(path, entries)
 	agent := codexAgent(entries)
 
@@ -150,6 +151,7 @@ func (c *Codex) parseSession(ctx context.Context, config cass.ScanConfig, path s
 		messages = append(messages, cass.Message{
 			ID:        e.UUID,
 			Role:      e.Message.Role,
+			Model:     e.Message.Model,
 			Content:   text,
 			CreatedAt: e.Timestamp,
 		})
@@ -166,6 +168,7 @@ func (c *Codex) parseSession(ctx context.Context, config cass.ScanConfig, path s
 	}
 	if sum.Model != "" {
 		meta["model"] = sum.Model
+		meta["model_history"] = sum.ModelHistory
 	}
 	if len(links) > 0 {
 		meta["session_links"] = links
@@ -208,14 +211,12 @@ func (c *Codex) parseSession(ctx context.Context, config cass.ScanConfig, path s
 
 // ownEntries returns the entries whose requests originated in this rollout.
 //
-// A forked rollout — /fork, or a spawn_agent with fork_context — opens with a
+// Legacy forks lack the thread identity used by cc.OwnEntries. A forked
+// rollout (/fork, or a spawn_agent with fork_context) opens with a
 // verbatim copy of its ancestor's transcript, token counts included, and every
 // copied line is re-stamped to the fork's own start. Counting those requests
-// again would inflate every codex total; on this machine's corpus a third of
-// all codex tokens are such copies. The copied block is exactly the run of
-// entries sharing the file's first second, so it is dropped, and a fork whose
-// own first request lands in that same second keeps it: over-counting one
-// request is a smaller error than dropping a real one.
+// again would inflate Codex totals. The first second is a heuristic
+// for those older rollouts only.
 func ownEntries(entries []cc.Entry) []cc.Entry {
 	forked := false
 	for _, e := range entries {
@@ -224,7 +225,7 @@ func ownEntries(entries []cc.Entry) []cc.Entry {
 			break
 		}
 	}
-	if !forked || len(entries) == 0 {
+	if !forked || len(entries) == 0 || entries[0].ThreadSource != "" {
 		return entries
 	}
 	start := entries[0].Timestamp.Truncate(time.Second)

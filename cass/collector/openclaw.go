@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -144,7 +145,8 @@ type openclawEvent struct {
 
 type openclawMsg struct {
 	Role    string          `json:"role"`
-	Content []openclawBlock `json:"content"`
+	Content json.RawMessage `json:"content"`
+	Model   string          `json:"model"`
 }
 
 type openclawBlock struct {
@@ -169,6 +171,7 @@ func (c *OpenClaw) parseSession(path, agentID string) (cass.Session, error) {
 	sess.ID = fmt.Sprintf("oc-%x", h[:8])
 
 	var model string
+	var history []string
 	var lastTime time.Time
 
 	for _, line := range strings.Split(string(data), "\n") {
@@ -201,14 +204,32 @@ func (c *OpenClaw) parseSession(path, agentID string) (cass.Session, error) {
 		case "model_change":
 			if ev.ModelID != "" {
 				model = ev.ModelID
-				sess.Metadata["model"] = model
+				sess.Metadata["selected_model"] = model
 			}
 		case "message":
 			if ev.Message == nil {
 				continue
 			}
+			var responseModel string
+			if ev.Message.Role == "assistant" {
+				responseModel = cmp.Or(ev.Message.Model, model)
+				if ev.Message.Model != "" {
+					model = ev.Message.Model
+				}
+				if responseModel != "" && (len(history) == 0 || history[len(history)-1] != responseModel) {
+					history = append(history, responseModel)
+				}
+			}
+			var blocks []openclawBlock
+			if json.Unmarshal(ev.Message.Content, &blocks) != nil {
+				var plain string
+				if json.Unmarshal(ev.Message.Content, &plain) != nil {
+					continue
+				}
+				blocks = []openclawBlock{{Type: "text", Text: plain}}
+			}
 			var text strings.Builder
-			for _, block := range ev.Message.Content {
+			for _, block := range blocks {
 				if block.Type == "text" {
 					text.WriteString(block.Text)
 				}
@@ -219,12 +240,17 @@ func (c *OpenClaw) parseSession(path, agentID string) (cass.Session, error) {
 			sess.Messages = append(sess.Messages, cass.Message{
 				ID:        ev.ID,
 				Role:      ev.Message.Role,
+				Model:     responseModel,
 				Content:   text.String(),
 				CreatedAt: t,
 			})
 		}
 	}
 
+	if len(history) > 0 {
+		sess.Metadata["model_history"] = history
+		sess.Metadata["model"] = history[len(history)-1]
+	}
 	if !lastTime.IsZero() {
 		sess.EndedAt = lastTime
 	}
