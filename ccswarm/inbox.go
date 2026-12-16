@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tmc/cc"
 	"github.com/tmc/cc/internal/antigravityread"
 )
 
@@ -32,24 +33,27 @@ type Delivery struct {
 	RenderDetails    json.RawMessage `json:"renderDetails,omitempty"`
 	SourceMetadata   json.RawMessage `json:"sourceMetadata,omitempty"`
 
-	PayloadType  string    `json:"payload_type,omitempty"`
-	PayloadText  string    `json:"payload_text,omitempty"`
-	PayloadTime  time.Time `json:"payload_time,omitzero"`
-	Kind         string    `json:"kind"`
-	From         string    `json:"from"`
-	To           string    `json:"to"`
-	Title        string    `json:"title,omitempty"`
-	TaskStatus   string    `json:"task_status,omitempty"` // finished or canceled when explicitly reported
-	Read         *bool     `json:"read,omitempty"`
-	Undelivered  bool      `json:"undelivered,omitempty"`
-	BoardSeq     int       `json:"board_seq,omitempty"`
-	SourceID     string    `json:"source_id,omitempty"`
-	SourceMember string    `json:"source_member,omitempty"`
-	RootID       string    `json:"root_id,omitempty"`
-	Step         *int      `json:"step,omitempty"`
-	Tool         string    `json:"tool,omitempty"`
-	ToolCallID   string    `json:"tool_call_id,omitempty"`
-	ToolStep     *int      `json:"tool_step,omitempty"`
+	PayloadType    string    `json:"payload_type,omitempty"`
+	PayloadText    string    `json:"payload_text,omitempty"`
+	PayloadTime    time.Time `json:"payload_time,omitzero"`
+	Inherited      bool      `json:"inherited,omitempty"` // receipt copied when a worker forked
+	Kind           string    `json:"kind"`
+	From           string    `json:"from"`
+	To             string    `json:"to"`
+	Title          string    `json:"title,omitempty"`
+	TaskStatus     string    `json:"task_status,omitempty"` // finished or canceled when explicitly reported
+	Read           *bool     `json:"read,omitempty"`
+	Undelivered    bool      `json:"undelivered,omitempty"`
+	BoardSeq       int       `json:"board_seq,omitempty"`
+	SourceID       string    `json:"source_id,omitempty"`
+	SourceMember   string    `json:"source_member,omitempty"`
+	RootID         string    `json:"root_id,omitempty"`
+	Step           *int      `json:"step,omitempty"`
+	Tool           string    `json:"tool,omitempty"`
+	ToolCallID     string    `json:"tool_call_id,omitempty"`
+	ToolStep       *int      `json:"tool_step,omitempty"`
+	RecipientStep  *int      `json:"recipient_step,omitempty"`
+	CandidateSteps []int     `json:"candidate_steps,omitempty"` // possible receipts when no unique pairing exists
 }
 
 func (s *Swarm) readInbox(ctx context.Context) error {
@@ -228,5 +232,80 @@ func (m *Delivery) describe(names map[string]string) {
 				m.Kind, m.BoardSeq = "brief", seq
 			}
 		}
+	}
+}
+
+// Inbox IDs are absent from the system envelope. Compare the entire
+// envelope, including the sender and timestamp, before linking a copy.
+func (s *Swarm) linkReceipts(id string, entries []cc.Entry) {
+	type key struct {
+		kind   string
+		second int64
+		text   string
+	}
+	pending := make(map[key][]*Delivery)
+	for i := range s.Inbox {
+		d := &s.Inbox[i]
+		if d.Recipient != id || d.Undelivered {
+			continue
+		}
+		var k key
+		switch {
+		case d.PayloadText != "" && !d.PayloadTime.IsZero():
+			k = key{d.PayloadType, d.PayloadTime.Unix(), d.PayloadText}
+		case d.Content != "" && !d.Timestamp.IsZero():
+			k.text = fmt.Sprintf("[Message] timestamp=%s sender=%s priority=%s content=%s",
+				d.Timestamp.UTC().Format(time.RFC3339), d.Sender, d.Priority, d.Content)
+		default:
+			continue
+		}
+		pending[k] = append(pending[k], d)
+	}
+	match := func(k key, e *cc.Entry) {
+		deliveries := pending[k]
+		for _, d := range deliveries {
+			if len(deliveries) == 1 && d.RecipientStep == nil && len(d.CandidateSteps) == 0 {
+				d.RecipientStep, d.Inherited = &e.Antigravity.StepIndex, e.Inherited
+				continue
+			}
+			if d.RecipientStep != nil {
+				d.CandidateSteps = append(d.CandidateSteps, *d.RecipientStep)
+				d.RecipientStep, d.Inherited = nil, false
+			}
+			d.CandidateSteps = append(d.CandidateSteps, e.Antigravity.StepIndex)
+		}
+	}
+	for i := range entries {
+		e := &entries[i]
+		if e.Antigravity == nil {
+			continue
+		}
+		var text, tag string
+		switch e.Antigravity.Type {
+		case "SYSTEM_MESSAGE":
+			if e.Antigravity.Source != "SYSTEM" {
+				continue
+			}
+			text, tag = e.Content, "SYSTEM_MESSAGE"
+		case "USER_INPUT":
+			if e.Message == nil {
+				continue
+			}
+			text, tag = e.Message.TextContent(), "USER_REQUEST"
+		default:
+			continue
+		}
+		_, body, ok := strings.Cut(text, "<"+tag+">\n")
+		if !ok {
+			continue
+		}
+		body, _, ok = strings.Cut(body, "\n</"+tag+">")
+		if !ok {
+			continue
+		}
+		if tag == "SYSTEM_MESSAGE" {
+			match(key{text: body}, e)
+		}
+		match(key{e.Antigravity.Type, e.Timestamp.Unix(), body}, e)
 	}
 }

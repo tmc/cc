@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tmc/cc/cctaskstore"
+	"github.com/tmc/cc/ccusage"
 	"github.com/tmc/cc/internal/antigravityread"
 )
 
@@ -34,6 +35,7 @@ type Swarm struct {
 	BoardHead       int                    `json:"board_head,omitempty"`
 	Inbox           []Delivery             `json:"inbox,omitempty"`
 	Tasks           []cctaskstore.TeamTask `json:"tasks,omitempty"`
+	ModelEvents     []ModelEvent           `json:"model_events,omitempty"`
 }
 
 // Participants visits roster members followed by the extra subagents
@@ -52,30 +54,34 @@ func (s *Swarm) Participants() iter.Seq[*Member] {
 
 // Member describes a single participant in a swarm.
 type Member struct {
-	SubagentType       string `json:"subagent_type,omitempty"`
-	SpawnStep          *int   `json:"spawn_step,omitempty"` // reported spawnStepIndex, shared by a parallel batch
-	Name               string `json:"name"`
-	Role               string `json:"role,omitempty"`
-	ConversationID     string `json:"conversation_id,omitempty"`
-	SessionPath        string `json:"session_path,omitempty"`
-	State              string `json:"state,omitempty"`
-	Model              string `json:"model,omitempty"`
-	DesiredModel       string `json:"desired_model,omitempty"`
-	AppliedModel       string `json:"applied_model,omitempty"`
-	WorkspaceMode      string `json:"workspace_mode,omitempty"`
-	Workspace          string `json:"workspace,omitempty"` // comma-separated paths
-	Phase              string `json:"phase,omitempty"`
-	WakeMode           string `json:"wake_mode,omitempty"`
-	WaitSince          int    `json:"wait_since,omitempty"`
-	LastNudgedSeq      int    `json:"last_nudged_seq,omitempty"`
-	LastParkBlockedSeq int    `json:"last_park_blocked_seq,omitempty"`
-	Liveness           string `json:"liveness,omitempty"` // "alive" or "killed" (Antigravity)
-	Killed             bool   `json:"killed,omitempty"`
-	LastReadSeq        int    `json:"last_read_seq,omitempty"`
-	LastPostSeq        int    `json:"last_post_seq,omitempty"`
-	ParentID           string `json:"parent_id,omitempty"`
-	AddedBy            string `json:"added_by,omitempty"`
-	Task               string `json:"task,omitempty"`
+	SubagentType       string             `json:"subagent_type,omitempty"`
+	SpawnStep          *int               `json:"spawn_step,omitempty"` // reported spawnStepIndex, shared by a parallel batch
+	Name               string             `json:"name"`
+	Role               string             `json:"role,omitempty"`
+	ConversationID     string             `json:"conversation_id,omitempty"`
+	ForkedFromID       string             `json:"forked_from_id,omitempty"`
+	InheritedSteps     int                `json:"inherited_steps,omitempty"`
+	SessionPath        string             `json:"session_path,omitempty"`
+	State              string             `json:"state,omitempty"`
+	Model              string             `json:"model,omitempty"`
+	DesiredModel       string             `json:"desired_model,omitempty"`
+	AppliedModel       string             `json:"applied_model,omitempty"`
+	ModelRuns          []ccusage.ModelRun `json:"model_runs,omitempty"`
+	TraceError         string             `json:"trace_error,omitempty"`
+	WorkspaceMode      string             `json:"workspace_mode,omitempty"`
+	Workspace          string             `json:"workspace,omitempty"` // comma-separated paths
+	Phase              string             `json:"phase,omitempty"`
+	WakeMode           string             `json:"wake_mode,omitempty"`
+	WaitSince          int                `json:"wait_since,omitempty"`
+	LastNudgedSeq      int                `json:"last_nudged_seq,omitempty"`
+	LastParkBlockedSeq int                `json:"last_park_blocked_seq,omitempty"`
+	Liveness           string             `json:"liveness,omitempty"` // "alive" or "killed" (Antigravity)
+	Killed             bool               `json:"killed,omitempty"`
+	LastReadSeq        int                `json:"last_read_seq,omitempty"`
+	LastPostSeq        int                `json:"last_post_seq,omitempty"`
+	ParentID           string             `json:"parent_id,omitempty"`
+	AddedBy            string             `json:"added_by,omitempty"`
+	Task               string             `json:"task,omitempty"`
 }
 
 // Thread is a named group of members working toward a shared goal, as
@@ -109,6 +115,7 @@ type Message struct {
 
 // Options configures swarm discovery and reading.
 type Options struct {
+	Models          bool // include member model runs and switch events in Read
 	Inbox           bool // include deliveries to individual members in Read
 	Since           time.Time
 	Backend         string // "", "antigravity", or "claude"
@@ -185,8 +192,18 @@ func Read(ctx context.Context, target string, opts Options) (*Swarm, error) {
 	if err != nil {
 		return nil, err
 	}
+	if s.Backend == "claude" {
+		if err := s.claudeTranscripts(ctx, opts); err != nil {
+			return nil, err
+		}
+	}
 	if opts.Inbox {
 		if err := s.readInbox(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if opts.Models {
+		if err := s.readTranscripts(ctx, opts); err != nil {
 			return nil, err
 		}
 	}

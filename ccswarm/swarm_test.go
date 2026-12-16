@@ -296,3 +296,41 @@ func TestDiscoverAndRead(t *testing.T) {
 		}
 	})
 }
+
+func TestClaudeTeamTranscripts(t *testing.T) {
+	home := t.TempDir()
+	team := seedClaudeTeam(t, home, "docs", "/repo")
+	lead := filepath.Join(home, "projects", "-repo", "sess-lead-1")
+	writeTextFile(t, lead+".jsonl", `{"type":"assistant","message":{"role":"assistant","model":"lead","content":"go"}}`)
+	agent := filepath.Join(lead, "subagents", "agent-1")
+	writeTextFile(t, agent+".meta.json", `{"name":"reviewer","teamName":"docs","model":"requested"}`)
+	writeTextFile(t, agent+".jsonl", `{"type":"assistant","message":{"role":"assistant","model":"first","content":"x"}}
+{"type":"api-request-blob","message":{"role":"assistant","model":"copy","content":"x"}}
+{"type":"assistant","message":{"role":"assistant","model":"second","content":"y"}}`)
+	other := filepath.Join(lead, "subagents", "agent-2")
+	writeTextFile(t, other+".meta.json", `{"name":"reviewer","teamName":"other"}`)
+	writeTextFile(t, other+".jsonl", `{"type":"assistant","message":{"role":"assistant","model":"other","content":"z"}}`)
+	inbox := filepath.Join(team, "inboxes", "team-lead.json")
+	writeTextFile(t, inbox, `[{"msgV":1,"msg_id":"m","type":"message","from":"reviewer","summary":"Review","text":"done","read":false,"color":"blue","timestamp":"2026-12-16T09:31:00Z"}]`)
+	s, err := Read(t.Context(), inbox, Options{Inbox: true, Models: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.CoordinatorPath != lead+".jsonl" || s.Members[1].SessionPath != agent+".jsonl" {
+		t.Fatalf("transcript paths: %+v", s.Members)
+	}
+	if runs := s.Members[1].ModelRuns; len(runs) != 2 || runs[0].Model != "first" || runs[1].Model != "second" {
+		t.Errorf("reviewer runs = %+v", runs)
+	}
+	if len(s.Inbox) != 2 || s.Inbox[1].Kind != "message" || s.Inbox[1].Title != "Review" || s.Inbox[1].ID != "m" || *s.Inbox[1].Read {
+		t.Errorf("inbox = %+v", s.Inbox)
+	}
+	writeTextFile(t, other+".meta.json", `{"name":"reviewer","teamName":"docs"}`)
+	s, err = Read(t.Context(), team, Options{Models: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := s.Members[1]; m.SessionPath != "" || m.TraceError == "" || len(m.ModelRuns) != 0 {
+		t.Errorf("ambiguous member matched: %+v", m)
+	}
+}

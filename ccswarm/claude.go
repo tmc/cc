@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tmc/cc"
 	"github.com/tmc/cc/ccinboxstore"
 	"github.com/tmc/cc/ccpaths"
 	"github.com/tmc/cc/cctaskstore"
@@ -245,4 +246,82 @@ func readClaudeTasks(dir string) ([]cctaskstore.TeamTask, error) {
 		return a < b
 	})
 	return tasks, nil
+}
+
+// claudeTranscripts matches a team to its lead session, and each worker
+// to a unique sidecar naming both the team and that worker. A member name
+// by itself is reused across sessions and even across teams in one session.
+func (s *Swarm) claudeTranscripts(ctx context.Context, opts Options) error {
+	id := s.LeadSessionID
+	if id == "" || id == "." || id == ".." || filepath.Base(id) != id {
+		return nil
+	}
+	home := opts.ClaudeHome
+	if home == "" {
+		home = filepath.Dir(filepath.Dir(s.Directory))
+	}
+	projects := filepath.Join(home, "projects")
+	lead := filepath.Join(projects, ccpaths.EncodePath(s.Workspace), id+".jsonl")
+	if st, err := os.Stat(lead); err != nil || !st.Mode().IsRegular() {
+		// A session can have moved since the team was created.
+		dirs, err := os.ReadDir(projects)
+		if err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("read Claude projects: %w", err)
+		}
+		lead = ""
+		for _, dir := range dirs {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !dir.IsDir() {
+				continue
+			}
+			p := filepath.Join(projects, dir.Name(), id+".jsonl")
+			if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+				if lead != "" {
+					return fmt.Errorf("multiple Claude projects have session %s", id)
+				}
+				lead = p
+			}
+		}
+		if lead == "" {
+			return nil
+		}
+	}
+	s.CoordinatorPath = lead
+	dir := filepath.Join(filepath.Dir(lead), id, "subagents")
+	match := make(map[string][]string)
+	files, err := os.ReadDir(dir)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read team subagents: %w", err)
+	}
+	for _, f := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name, ok := strings.CutSuffix(f.Name(), ".meta.json")
+		if !ok || !strings.HasPrefix(name, "agent-") {
+			continue
+		}
+		meta, err := cc.ReadSubagentMeta(filepath.Join(dir, f.Name()))
+		if err != nil || meta.TeamName != s.ID || meta.Name == "" {
+			continue
+		}
+		p := filepath.Join(dir, name+".jsonl")
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			match[meta.Name] = append(match[meta.Name], p)
+		}
+	}
+	for i := range s.Members {
+		m := &s.Members[i]
+		switch {
+		case m.ConversationID != "" && m.ConversationID == s.CoordinatorID:
+			m.SessionPath = lead
+		case len(match[m.Name]) == 1:
+			m.SessionPath = match[m.Name][0]
+		case len(match[m.Name]) > 1:
+			m.TraceError = "multiple matching transcripts"
+		}
+	}
+	return nil
 }

@@ -15,5 +15,9 @@
 // launched by invoke_subagent outside the roster. [Swarm.Participants]
 // iterates over both groups.
 //
-// [Options.Inbox] includes deliveries and read state.
+// Use [Read] with [Options.Models] to follow each member's model changes.
+// [ModelEvent] distinguishes a request, acknowledgment, notice, error, and
+// observed response. A roster can still show a model a worker has left.
+//
+// [Options.Inbox] includes deliveries and read state. [Options.Activity]
 package ccswarm
