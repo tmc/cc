@@ -1,0 +1,28 @@
+{
+  "info": {
+    "id": "ses_v2",
+    "projectID": "local",
+    "model": {"id":"beta","providerID":"local","variant":"default"},
+    "cost": 0,
+    "tokens": {"input":246,"output":33,"reasoning":9,"cache":{"read":60,"write":0}},
+    "outcome": "succeeded",
+    "time": {"created":1000,"updated":1241,"busy":1200,"idle":1244},
+    "title": "An example",
+    "location": {"directory":"/work"}
+  },
+  "messages": [
+    {"id":"msg_1","time":{"created":1010},"text":"Read the sample","files":[],"type":"user"},
+    {"id":"msg_2","time":{"created":1020,"firstToken":1021,"streamed":1025,"completed":1029},"type":"assistant","agent":"build","model":{"id":"alpha","providerID":"local","variant":"default"},"content":[
+      {"type":"tool","id":"call_sample","name":"read","executed":false,"state":{"status":"completed","input":{"path":"sample.txt"},"content":[{"type":"text","text":"line one"},{"type":"text","text":"line two"}],"metadata":{"truncated":false}},"time":{"created":1022,"ran":1023,"completed":1028}}
+    ],"finish":"tool-calls","rawFinish":"tool_calls","cost":0,"tokens":{"input":81,"output":10,"reasoning":3,"cache":{"read":20,"write":0}}},
+    {"id":"msg_3","time":{"created":1030,"completed":1040},"type":"assistant","agent":"build","model":{"id":"alpha","providerID":"local","variant":"default"},"content":[
+      {"type":"reasoning","text":"Checking","native":{"provider":{"counter":9007199254740993}}},
+      {"type":"text","text":"There are two lines."}
+    ],"finish":"stop","cost":0,"tokens":{"input":82,"output":11,"reasoning":3,"cache":{"read":20,"write":0}}},
+    {"id":"msg_4","time":{"created":1050},"type":"idle","outcome":"succeeded"},
+    {"id":"msg_6","time":{"created":1190},"type":"model-switched","model":{"id":"beta","providerID":"local"},"previous":{"id":"alpha","providerID":"local","variant":"default"}},
+    {"id":"msg_5","time":{"created":1206},"text":"Confirm the result","files":[],"type":"user"},
+    {"id":"msg_7","time":{"created":1216,"completed":1241},"type":"assistant","agent":"build","model":{"id":"beta","providerID":"local","variant":"default"},"content":[{"type":"text","text":"Confirmed ✓"}],"finish":"stop","cost":0,"tokens":{"input":83,"output":12,"reasoning":3,"cache":{"read":20,"write":0}}},
+    {"id":"msg_8","time":{"created":1244},"type":"idle","outcome":"succeeded"}
+  ]
+}
