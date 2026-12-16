@@ -16,6 +16,7 @@ require (
 	github.com/tmc/tokencount v0.0.0-20251120051056-e3c81af3140e
 	golang.org/x/sync v0.18.0
 	modernc.org/sqlite v1.45.0
+	rsc.io/script v0.0.2
 )
 
 require (
