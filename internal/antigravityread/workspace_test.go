@@ -1,6 +1,7 @@
 package antigravityread
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -21,5 +22,17 @@ func TestRecordedWorkspace(t *testing.T) {
 				t.Errorf("recordedWorkspace(%s) = %q, want %q", tt.conv, got, tt.want)
 			}
 		})
+	}
+}
+
+// Without a CLI history entry, a coordinator takes the workspace its
+// inherit-mode members were given.
+func TestRecordedWorkspaceInheritedFromMembers(t *testing.T) {
+	brain := filepath.Join(t.TempDir(), "brain")
+	if err := os.CopyFS(brain, os.DirFS(swarmFixture)); err != nil {
+		t.Fatal(err)
+	}
+	if got := recordedWorkspace(filepath.Join(brain, fixtureCoordinator)); got != fixtureWorkspace {
+		t.Errorf("recordedWorkspace(coordinator) = %q, want %q", got, fixtureWorkspace)
 	}
 }

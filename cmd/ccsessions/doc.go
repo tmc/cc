@@ -1,9 +1,11 @@
 // Command ccsessions lists recent coding-agent sessions.
 //
 // ccsessions reads session files from the Claude Code, Gemini CLI, Codex CLI,
-// opencode, and pi session directories and prints one row per session with
-// timestamp, ID, project, message counts, and (with -v) the first user
-// prompt.
+// opencode, pi, and Antigravity session directories and prints one row per
+// session with timestamp, ID, project, message counts, and (with -v) the
+// first user prompt. Rows for agent-team sessions, including Antigravity
+// swarm members, are marked agent:NAME for a member and team-lead for the
+// lead or swarm coordinator.
 //
 // # Usage
 //

@@ -617,6 +617,8 @@ type SessionSummary struct {
 	Compactions  int       `json:"compactions,omitempty"`
 	FirstPrompt  string    `json:"first_prompt,omitempty"`
 	CustomTitle  string    `json:"custom_title,omitempty"`
+	TeamName     string    `json:"team_name,omitempty"`  // agent team or Antigravity swarm ID
+	AgentName    string    `json:"agent_name,omitempty"` // team member name; empty for the lead
 }
 
 // Summarize builds a SessionSummary from entries without running git.
@@ -688,6 +690,12 @@ func (sum *summarizer) add(e Entry) {
 	}
 	if e.Slug != "" && s.Slug == "" {
 		s.Slug = e.Slug
+	}
+	if e.TeamName != "" && s.TeamName == "" {
+		s.TeamName = e.TeamName
+	}
+	if e.AgentName != "" && s.AgentName == "" {
+		s.AgentName = e.AgentName
 	}
 	if !e.Timestamp.IsZero() {
 		if s.FirstTime.IsZero() {

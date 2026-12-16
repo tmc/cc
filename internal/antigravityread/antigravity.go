@@ -392,6 +392,17 @@ func readTranscriptFile(ctx context.Context, path, sessionID, sessionDir string)
 		}
 	}
 
+	// Swarm members carry their team identity the way Claude Code team
+	// sessions do: the lead has a team name only, members also a name.
+	if m, ok := SwarmMembership(sessionDir); ok {
+		for i := range entries {
+			entries[i].TeamName = m.SwarmID
+			if m.Role != "coordinator" {
+				entries[i].AgentName = m.Name
+			}
+		}
+	}
+
 	return entries, nil
 }
 

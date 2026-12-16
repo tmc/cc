@@ -26,19 +26,38 @@ var historyIndexes struct {
 
 // recordedWorkspace returns the workspace Antigravity recorded outside the
 // brain directory for the conversation in sessionDir (brain/<id>): the CLI
-// history for conversations the user typed into, or the parent's
-// subagents/<id>.json for swarm members and subagents.
+// history for conversations the user typed into, or the coordinator's
+// subagents/<id>.json for swarm members. Members whose workspace_mode is
+// inherit share the coordinator's workspace, so each side can stand in for
+// the other when its own record is missing.
 func recordedWorkspace(sessionDir string) string {
 	brainRoot := filepath.Dir(sessionDir)
 	if filepath.Base(brainRoot) != "brain" {
 		return ""
 	}
+	history := filepath.Join(filepath.Dir(brainRoot), "history.jsonl")
 	conv := filepath.Base(sessionDir)
-	if ws := historyWorkspace(filepath.Join(filepath.Dir(brainRoot), "history.jsonl"), conv); ws != "" {
+	if ws := historyWorkspace(history, conv); ws != "" {
 		return ws
 	}
-	for _, parent := range messageSenders(sessionDir) {
-		if ws := subagentWorkspace(filepath.Join(brainRoot, parent, ".system_generated", "subagents", conv+".json")); ws != "" {
+	m, ok := SwarmMembership(sessionDir)
+	if !ok {
+		return ""
+	}
+	subagents := filepath.Join(m.coordinatorDir, ".system_generated", "subagents")
+	if m.Role != "coordinator" {
+		if ws := subagentWorkspace(filepath.Join(subagents, conv+".json")); ws != "" || m.workspaceMode != "inherit" {
+			return ws
+		}
+		if ws := historyWorkspace(history, filepath.Base(m.coordinatorDir)); ws != "" {
+			return ws
+		}
+	}
+	for member, mm := range loadRosterIndex(brainRoot) {
+		if mm.coordinatorDir != m.coordinatorDir || mm.Role == "coordinator" || mm.workspaceMode != "inherit" {
+			continue
+		}
+		if ws := subagentWorkspace(filepath.Join(subagents, member+".json")); ws != "" {
 			return ws
 		}
 	}
@@ -87,33 +106,6 @@ func readHistoryWorkspaces(path string) map[string]string {
 		}
 	}
 	return byConv
-}
-
-// messageSenders returns the conversation IDs that delivered messages to
-// the conversation in sessionDir. A swarm member's first message comes
-// from its coordinator.
-func messageSenders(sessionDir string) []string {
-	files, _ := filepath.Glob(filepath.Join(sessionDir, ".system_generated", "messages", "*.json"))
-	var senders []string
-	seen := make(map[string]bool)
-	for _, file := range files {
-		data, err := os.ReadFile(file)
-		if err != nil {
-			continue
-		}
-		var m struct {
-			Sender string `json:"sender"`
-		}
-		if json.Unmarshal(data, &m) != nil || m.Sender == "" || m.Sender == "system" || seen[m.Sender] {
-			continue
-		}
-		if strings.ContainsAny(m.Sender, `/\`) || m.Sender == "." || m.Sender == ".." {
-			continue
-		}
-		seen[m.Sender] = true
-		senders = append(senders, m.Sender)
-	}
-	return senders
 }
 
 func subagentWorkspace(path string) string {
