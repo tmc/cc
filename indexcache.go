@@ -10,6 +10,7 @@ import (
 
 	"github.com/tmc/cc/ccfs"
 	"github.com/tmc/cc/ccgit"
+	"github.com/tmc/cc/internal/antigravityread"
 )
 
 // Building an index entry for a harness without its own index file means
@@ -56,10 +57,9 @@ var sessionCache entryCache
 // antigravityVersion when it changes for antigravity. Version 0 adds nothing to
 // the stamp, matching records written before versions existed.
 const (
-	// sessionVersion 1: code-mode virtual entries no longer count as
-	// assistant messages.
-	sessionVersion     = 1
-	antigravityVersion = 0
+	// Updated readers count live messages and prefer full Antigravity logs.
+	sessionVersion     = 2
+	antigravityVersion = 1
 )
 
 func cacheFile() (string, error) {
@@ -193,11 +193,24 @@ func sessionStamp(path string) string {
 		return ""
 	}
 	var s string
-	if info.IsDir() {
+	chunks := antigravityread.ChunkDir(path)
+	if chunks == "" && info.IsDir() {
 		logs := filepath.Join(path, ".system_generated", "logs")
 		s = stampFiles(filepath.Join(logs, "transcript.jsonl"), filepath.Join(logs, "transcript_full.jsonl"))
-	} else {
+		if s == "" {
+			transcript, _ := antigravityread.TranscriptFile(path)
+			chunks = antigravityread.ChunkDir(transcript)
+		}
+	} else if chunks == "" {
 		s = stampFiles(path)
+	}
+	if chunks != "" {
+		files, _ := os.ReadDir(chunks)
+		for _, f := range files {
+			if filepath.Ext(f.Name()) == ".jsonl" {
+				s += stampFiles(filepath.Join(chunks, f.Name()))
+			}
+		}
 	}
 	if s == "" {
 		return ""

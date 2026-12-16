@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/tmc/cc/internal/opencoderead"
 )
 
 // ResolveSessionFile maps arg to a session file. An existing path is used
@@ -14,7 +16,8 @@ import (
 // the last since duration. It returns an error when no session matches or
 // when the ID is ambiguous; the ambiguity error lists every match.
 func ResolveSessionFile(ctx context.Context, arg string, since time.Duration) (string, error) {
-	if _, err := os.Stat(arg); err == nil {
+	file, _, _ := opencoderead.DatabasePath(arg)
+	if _, err := os.Stat(file); err == nil {
 		return arg, nil
 	}
 	id := strings.ToLower(arg)

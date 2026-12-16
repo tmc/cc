@@ -11,9 +11,8 @@ import (
 	"time"
 )
 
-// TestSessionCacheVersions loads a cache file written before records carried a
-// version and checks that the Claude summary in it is rebuilt while the
-// antigravity summary and index entry are reused.
+// TestSessionCacheVersions checks that a stale Claude summary is rebuilt
+// while current Antigravity records are reused.
 func TestSessionCacheVersions(t *testing.T) {
 	root := t.TempDir()
 	for _, k := range []string{"HOME", "XDG_CACHE_HOME", "CLAUDE_HOME", "CODEX_HOME", "GEMINI_HOME", "OPENCODE_HOME", "PI_CODING_AGENT_DIR"} {
@@ -52,7 +51,7 @@ func TestSessionCacheVersions(t *testing.T) {
 		}
 		return fmt.Sprintf("%s:%d:%d;", filepath.Base(path), info.Size(), info.ModTime().UnixNano())
 	}
-	claudeStamp, brainStamp := oldStamp(claude), oldStamp(transcript)
+	claudeStamp, brainStamp := oldStamp(claude), oldStamp(transcript)+"v1;"
 	now := time.Now().Format(time.RFC3339Nano)
 	old, err := json.Marshal(map[string]any{
 		"entries": map[string]any{
@@ -114,8 +113,8 @@ func TestSessionCacheVersions(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if s := got.Summaries[claude].Stamp; s != claudeStamp+"v1;" {
-		t.Errorf("claude summary stamp = %q, want %q", s, claudeStamp+"v1;")
+	if s := got.Summaries[claude].Stamp; s != claudeStamp+"v2;" {
+		t.Errorf("claude summary stamp = %q, want %q", s, claudeStamp+"v2;")
 	}
 	if s := got.Summaries[brain].Stamp; s != brainStamp {
 		t.Errorf("antigravity summary stamp = %q, want unchanged %q", s, brainStamp)
