@@ -19,6 +19,7 @@ import (
 	"github.com/tmc/cc/ccpaths"
 	"github.com/tmc/cc/internal/antigravityread"
 	"github.com/tmc/cc/internal/ccfmt"
+	"github.com/tmc/cc/internal/nacread"
 	"github.com/tmc/cc/internal/opencoderead"
 	"github.com/tmc/cc/internal/sessionview"
 	"github.com/tmc/cc/internal/transcript"
@@ -168,7 +169,11 @@ func sessionFiles(ctx context.Context, file string) ([]fileStamp, error) {
 		files = append(files, fileStamp{path, info.Size(), info.ModTime()})
 		return nil
 	}
-	if db, _, ok := opencoderead.DatabasePath(file); ok {
+	db, _, ok := nacread.Split(file)
+	if !ok {
+		db, _, ok = opencoderead.DatabasePath(file)
+	}
+	if ok {
 		if err := add(db); err != nil {
 			return nil, err
 		}

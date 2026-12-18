@@ -18,6 +18,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/ccpaths"
+	"github.com/tmc/cc/internal/nacread"
 	"github.com/tmc/cc/internal/transcript"
 )
 
@@ -89,7 +90,11 @@ func loadRows(since time.Duration, cwd string, ch chan<- row) {
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			info, err := os.Stat(f)
+			statPath := f
+			if store, _, ok := nacread.Split(f); ok {
+				statPath = store
+			}
+			info, err := os.Stat(statPath)
 			if err != nil {
 				return
 			}
@@ -152,6 +157,9 @@ func resumeCommand(r row) string {
 	var bin string
 	var args []string
 	switch cc.Harness(r.file) {
+	case "nac":
+		store, id, _ := nacread.Split(r.file)
+		bin, args = "nac", []string{"resume", id, "--store-path", store}
 	case "antigravity":
 		if m := (cc.IndexEntry{FullPath: r.file, SessionID: r.sum.SessionID}); m.SessionID != "" || m.FullPath != "" {
 			id := strings.TrimPrefix(m.SessionID, "ag-")

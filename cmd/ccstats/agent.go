@@ -13,6 +13,7 @@ var agentSlugs = map[string]string{
 	"opencode":    "opencode",
 	"pi":          "pi",
 	"antigravity": "antigravity",
+	"nac":         "nac",
 }
 
 // agentForFile names the harness a transcript came from, using the same slugs

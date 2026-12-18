@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	harnessFlag  = flag.String("harness", "", "Harness to resolve for (claude, gemini, codex, opencode, pi, antigravity)")
+	harnessFlag  = flag.String("harness", "", "Harness to resolve for (claude, gemini, codex, opencode, pi, antigravity, nac)")
 	homeFlag     = flag.Bool("home", false, "Print the harness data home instead of a project directory")
 	rootFlag     = flag.Bool("root", false, "Print the harness sessions root instead of a project directory")
 	checkFlag    = flag.Bool("check", false, "Check if the directory exists")
@@ -24,6 +24,7 @@ var (
 	codexFlag       = flag.Bool("codex", false, "Shorthand for -harness codex")
 	opencodeFlag    = flag.Bool("opencode", false, "Shorthand for -harness opencode")
 	piFlag          = flag.Bool("pi", false, "Shorthand for -harness pi")
+	nacFlag         = flag.Bool("nac", false, "Shorthand for -harness nac")
 	antigravityFlag = flag.Bool("antigravity", false, "Shorthand for -harness antigravity")
 )
 
@@ -49,6 +50,7 @@ func selectedHarness() (string, error) {
 		{*opencodeFlag, "opencode"},
 		{*piFlag, "pi"},
 		{*antigravityFlag, "antigravity"},
+		{*nacFlag, "nac"},
 	}
 	harness := *harnessFlag
 	for _, s := range shorthands {

@@ -13,7 +13,7 @@
 // # Flags
 //
 //	-from PATH      Source session file (.jsonl, opencode .json, Gemini session-*.json, or Antigravity brain session dir).
-//	-to TOOL        Target tool: gemini|gemini-cli|claude|claude-code|codex|codex-cli|codex-app|opencode|antigravity|agy.
+//	-to TOOL        Target tool: gemini|gemini-cli|claude|claude-code|codex|codex-cli|codex-app|opencode|antigravity|agy|nac.
 //	-workspace DIR  Override workspace path.
 //	-context N      Recent conversation lines to include.
 //	-commands N     Recent shell commands to include.

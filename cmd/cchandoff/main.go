@@ -43,7 +43,7 @@ func main() {
 func run() error {
 	var (
 		fromPath   = flag.String("from", "", "Source session file (.jsonl or Gemini session-*.json)")
-		toFlag     = flag.String("to", "gemini", "Target tool: gemini|gemini-cli|claude|claude-code|codex|codex-cli|codex-app")
+		toFlag     = flag.String("to", "gemini", "Target tool: gemini|gemini-cli|claude|claude-code|codex|codex-cli|codex-app|nac")
 		workspace  = flag.String("workspace", "", "Override workspace path")
 		contextN   = flag.Int("context", 10, "Number of recent conversation lines to include")
 		commandsN  = flag.Int("commands", 10, "Number of recent shell commands to include")
@@ -114,16 +114,20 @@ func normalizeTarget(v string) (targetAgent, launchBin string, err error) {
 		return "codex-cli", "codex", nil
 	case "opencode", "open-code":
 		return "opencode", "opencode", nil
+	case "nac":
+		return "nac", "nac", nil
 	case "antigravity", "agy":
 		return "antigravity", "agy", nil
 	default:
-		return "", "", fmt.Errorf("unsupported -to %q (want gemini|gemini-cli|claude|claude-code|codex|codex-cli|codex-app|opencode|antigravity|agy)", v)
+		return "", "", fmt.Errorf("unsupported -to %q (want gemini|gemini-cli|claude|claude-code|codex|codex-cli|codex-app|opencode|antigravity|agy|nac)", v)
 	}
 }
 
 func inferSourceAgent(path string, entries []cc.Entry) string {
 	for _, e := range entries {
 		switch {
+		case e.Source == "nac":
+			return "nac"
 		case e.Source == "antigravity":
 			return "antigravity"
 		case e.Source == "gemini":

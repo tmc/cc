@@ -20,8 +20,8 @@
 // # Flags
 //
 //	-harness h   Harness to resolve for (claude, gemini, codex, opencode,
-//	             pi, antigravity). Default claude.
-//	-claude, -gemini, -codex, -opencode, -pi, -antigravity
+//	             pi, antigravity, nac). Default claude.
+//	-claude, -gemini, -codex, -opencode, -pi, -antigravity, -nac
 //	             Shorthand for -harness <name>.
 //	-home        Print the harness data home.
 //	-root        Print the harness sessions root.
@@ -43,7 +43,7 @@
 // Print the codex sessions root, and every harness home:
 //
 //	ccloc -codex -root
-//	for h in claude gemini codex opencode pi antigravity; do ccloc -harness $h -home; done
+//	for h in claude gemini codex opencode pi antigravity nac; do ccloc -harness $h -home; done
 //
 // Check whether a path has a Claude cache and create one if not:
 //

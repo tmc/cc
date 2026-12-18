@@ -15,6 +15,7 @@ import (
 
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/ccpaths"
+	"github.com/tmc/cc/internal/nacread"
 	"github.com/tmc/cc/internal/opencoderead"
 )
 
@@ -47,7 +48,10 @@ func Open(ctx context.Context, args []string, since string) ([]io.Reader, []io.C
 	var readers []io.Reader
 	var closers []io.Closer
 	for _, path := range args {
-		file, id, _ := opencoderead.DatabasePath(path)
+		file, id, ok := nacread.Split(path)
+		if !ok {
+			file, id, _ = opencoderead.DatabasePath(path)
+		}
 		if f := dbs[file]; id != "" && f != nil {
 			readers = append(readers, selection{f, path})
 			continue

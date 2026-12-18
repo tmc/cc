@@ -229,15 +229,18 @@ func findSessionFiles() ([]string, error) {
 		}
 	}
 
-	// Sort by modification time (newest first)
-	sort.Slice(files, func(i, j int) bool {
-		fi, _ := os.Stat(files[i])
-		fj, _ := os.Stat(files[j])
-		if fi == nil || fj == nil {
-			return false
+	// Sort by session modification time, including NAC records in a shared store.
+	modified := make(map[string]time.Time, len(files))
+	for _, path := range files {
+		if cc.Harness(path) == "nac" {
+			if sum, err := cc.SummarizeFileCached(context.Background(), path); err == nil {
+				modified[path] = sum.LastTime
+			}
+		} else if info, err := os.Stat(path); err == nil {
+			modified[path] = info.ModTime()
 		}
-		return fi.ModTime().After(fj.ModTime())
-	})
+	}
+	sort.SliceStable(files, func(i, j int) bool { return modified[files[i]].After(modified[files[j]]) })
 
 	return files, nil
 }

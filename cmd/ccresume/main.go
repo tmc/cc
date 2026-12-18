@@ -28,6 +28,7 @@ import (
 	"github.com/tmc/cc/internal/antigravityread"
 	"github.com/tmc/cc/internal/codexread"
 	"github.com/tmc/cc/internal/geminiread"
+	"github.com/tmc/cc/internal/nacread"
 	"github.com/tmc/cc/internal/opencoderead"
 )
 
@@ -354,7 +355,7 @@ func cleanDirectory(dir string) (string, error) {
 func cleanHarness(harness string) (string, error) {
 	harness = strings.ToLower(strings.TrimSpace(harness))
 	switch harness {
-	case "", "claude", "codex", "gemini", "opencode", "pi", "antigravity":
+	case "", "claude", "codex", "gemini", "opencode", "pi", "antigravity", "nac":
 		return harness, nil
 	default:
 		return "", fmt.Errorf("unknown harness %q", harness)
@@ -1272,7 +1273,7 @@ func fileContains(path, contains string) (bool, error) {
 // hasSplitTranscript reports whether path identifies a session whose content
 // is stored outside the file identified by the path.
 func hasSplitTranscript(path string) bool {
-	return opencoderead.IsSessionPath(path)
+	return nacread.IsSessionPath(path) || opencoderead.IsSessionPath(path)
 }
 
 // containsFold reports whether s contains substr, ignoring case. The filters
@@ -2305,6 +2306,9 @@ func containsAny(query string, fields ...string) bool {
 }
 
 func resumeInvocation(m cc.IndexEntry) (string, []string) {
+	if store, id, ok := nacread.Split(m.FullPath); ok {
+		return "nac", []string{"resume", id, "--store-path", store}
+	}
 	switch cc.Harness(m.FullPath) {
 	case "codex":
 		if m.SessionID != "" {

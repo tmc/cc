@@ -21,7 +21,7 @@
 //	-since DUR        Discovery window (default 30d); supports d, w, h.
 //	-project SUB      Substring filter on the session path.
 //	-harness LIST     Comma-separated harness allowlist for discovery:
-//	                  claude, codex, gemini, opencode, pi, antigravity
+//	                  claude, codex, gemini, opencode, pi, antigravity, nac
 //	                  (empty = all). Applies to discovery only; explicit file
 //	                  arguments and stdin are passed through untouched. An
 //	                  unknown name is a usage error (exit 2).
@@ -45,7 +45,7 @@
 // # Harness identity
 //
 // Each discovered session is tagged with its producing harness (claude, codex,
-// gemini, opencode, pi, antigravity, or unknown) via cc.Harness, which
+// gemini, opencode, pi, antigravity, nac, or unknown) via cc.Harness, which
 // classifies by the on-disk location. The tag is recorded as the "harness"
 // field of each record's metadata. Because identity is derived from the path,
 // it is unavailable for stdin: a session read from "-" carries no harness

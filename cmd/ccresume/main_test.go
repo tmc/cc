@@ -30,6 +30,12 @@ func TestResumeInvocation(t *testing.T) {
 		wantArgs []string
 	}{
 		{
+			name:     "nac custom store and opaque id",
+			entry:    cc.IndexEntry{FullPath: "/data/custom.db#nac:opaque%2Fid", SessionID: "opaque/id"},
+			wantBin:  "nac",
+			wantArgs: []string{"resume", "opaque/id", "--store-path", "/data/custom.db"},
+		},
+		{
 			name: "codex",
 			entry: cc.IndexEntry{
 				FullPath:  filepath.Join(root, "cx", "sessions", "2026", "02", "25", "rollout.jsonl"),
