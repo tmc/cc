@@ -227,6 +227,19 @@ func (fw *FileWatcher) Start(ctx context.Context) {
 		}
 	}
 
+	if home, err := ccpaths.NACHome(); err == nil {
+		if err := fw.w.Add(home); err != nil {
+			fw.log.Debug("watch nac home", "err", err)
+		}
+	}
+	if store := os.Getenv("CC_NAC_STORE"); store != "" {
+		if abs, err := filepath.Abs(store); err == nil {
+			if err := fw.w.Add(filepath.Dir(abs)); err != nil {
+				fw.log.Debug("watch nac store", "err", err)
+			}
+		}
+	}
+
 	// Debounce timer. Keep all access to pending on this goroutine; the timer
 	// only signals through debounceC.
 	var debounce *time.Timer
@@ -381,6 +394,16 @@ func parentSessionPath(p string) string {
 }
 
 func isSessionWatchFile(path string) bool {
+	candidate := strings.TrimSuffix(strings.TrimSuffix(path, "-wal"), "-shm")
+	if home, err := ccpaths.NACHome(); err == nil && candidate == filepath.Join(home, "store.db") {
+		return true
+	}
+	if store := os.Getenv("CC_NAC_STORE"); store != "" {
+		if abs, err := filepath.Abs(store); err == nil && candidate == abs {
+			return true
+		}
+	}
+
 	if strings.HasSuffix(path, ".jsonl") {
 		return true
 	}

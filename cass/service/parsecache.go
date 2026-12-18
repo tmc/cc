@@ -98,6 +98,11 @@ func estimateBytes(entries []cc.Entry) int64 {
 // ParseFile reads the entries of the file at path, reusing cached work when the
 // file is unchanged (skip) or has only grown (tail). A nil cache reads in full.
 func (c *ParseCache) ParseFile(ctx context.Context, path string) ([]cc.Entry, error) {
+	// NAC snapshots can change in WAL without changing the database file.
+	// Byte offsets and a stat of the locator cannot validate them.
+	if cc.Harness(path) == "nac" {
+		return cc.ReadFile(ctx, path)
+	}
 	if c == nil || c.maxBytes <= 0 {
 		return cc.ReadFile(ctx, path)
 	}

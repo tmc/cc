@@ -16,6 +16,7 @@
 //     leads and members, with the swarm ID as the team name
 //   - [Pi]: ~/.pi/agent/sessions/ JSONL session files
 //   - [Seshi]: normalized sessions in a local seshi store
+//   - [NAC]: ~/.config/nac/store.db SQLite session snapshots
 //
 // # Derived-data helpers
 //

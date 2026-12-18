@@ -22,6 +22,7 @@ import (
 	"github.com/tmc/cc/ccpaths"
 	"github.com/tmc/cc/ccteamcfg"
 	"github.com/tmc/cc/internal/geminiread"
+	"github.com/tmc/cc/internal/nacread"
 )
 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
@@ -507,6 +508,10 @@ func (s *Server) streamSession(w http.ResponseWriter, r *http.Request, path, id 
 	fmt.Fprintf(w, "event: caught_up\ndata: {\"count\":%d}\n\n", len(entries))
 	flusher.Flush()
 
+	if nacread.IsSessionPath(path) {
+		s.tailNACSession(ctx, w, flusher, path, entries)
+		return
+	}
 	s.tailSession(ctx, w, flusher, path, len(entries))
 }
 
@@ -700,6 +705,9 @@ func readSessionEntries(path string) ([]cc.Entry, error) {
 // Subagent entries are tagged with AgentID and IsSidechain=true.
 // The merged result is sorted by timestamp.
 func readSessionEntriesWithSubagents(path string) ([]cc.Entry, error) {
+	if nacread.IsSessionPath(path) {
+		return cc.ReadFileWithSubagents(context.Background(), path)
+	}
 	entries, err := readSessionEntries(path)
 	if err != nil {
 		return nil, err
@@ -812,6 +820,29 @@ func readRecentSessionEntries(path string, r *http.Request) ([]cc.Entry, error) 
 }
 
 func readRecentSessionEntriesWithSubagents(path string, r *http.Request) ([]cc.Entry, error) {
+	if nacread.IsSessionPath(path) {
+		entries, err := cc.ReadFileWithSubagents(r.Context(), path)
+		if err != nil {
+			return nil, err
+		}
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		if offset < 0 {
+			offset = 0
+		}
+		for i, j := 0, len(entries)-1; i < j; i, j = i+1, j-1 {
+			entries[i], entries[j] = entries[j], entries[i]
+		}
+		if offset >= len(entries) {
+			return []cc.Entry{}, nil
+		}
+		entries = entries[offset:]
+		if limit > 0 && limit < len(entries) {
+			entries = entries[:limit]
+		}
+		return entries, nil
+	}
+
 	return readRecentEntriesFromSources(r.Context(), sessionEntrySources(path), r)
 }
 

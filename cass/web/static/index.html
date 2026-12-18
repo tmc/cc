@@ -98,6 +98,13 @@ function refreshTouchesSession(detail, hit) {
   const paths = refreshPaths(detail);
   if (paths.length === 0) return true;
   const sourcePath = hit.source_path;
+  if (hit.agent === 'nac') {
+    const marker = sourcePath.lastIndexOf('#nac:');
+    if (marker > 0) {
+      const store = sourcePath.slice(0, marker);
+      return paths.some(p => p === sourcePath || p === store || p === store + '-wal' || p === store + '-shm');
+    }
+  }
   const sessionDir = sourcePath.endsWith('.jsonl') ? sourcePath.slice(0, -'.jsonl'.length) + '/' : '';
   return paths.some(p => p === sourcePath || (sessionDir && p.startsWith(sessionDir)));
 }
@@ -274,6 +281,11 @@ function claudeResumeID(hit) {
 function resumeCommand(hit) {
   if (!hit || !hit.agent) return '';
   const prefix = hit.workspace ? 'cd ' + shellQuote(hit.workspace) + ' && ' : '';
+  if (hit.agent === 'nac') {
+    const marker = (hit.source_path || '').lastIndexOf('#nac:');
+    const store = marker > 0 ? hit.source_path.slice(0, marker) : '';
+    return prefix + 'nac resume' + (hit.session_id ? ' ' + shellQuote(hit.session_id) : '') + (store ? ' --store-path ' + shellQuote(store) : '');
+  }
   if (hit.agent === 'codex-cli' || hit.agent === 'codex-app') {
     return prefix + 'codex resume' + (hit.session_id ? ' ' + shellQuote(hit.session_id) : '');
   }
@@ -2517,12 +2529,12 @@ function SessionDetailPanel({ hit, onClose, initialFilter, initialTab, workflowA
     setShowRequests(normalizeDetailTab(initialTab) === 'requests');
   }, [initialTab, hit?.session_id]);
 
-  function sessionEntriesPath(offset) {
+  function sessionEntriesPath(offset, limit = sessionEntryPageSize) {
     if (!hit) return '';
     if (activeTab === 'agents') return 'session/' + hit.session_id;
     return 'session/' + hit.session_id + '?' + qs({
       order: 'desc',
-      limit: String(sessionEntryPageSize),
+      limit: String(limit),
       offset: offset ? String(offset) : '',
     });
   }
@@ -2613,10 +2625,18 @@ function SessionDetailPanel({ hit, onClose, initialFilter, initialTab, workflowA
   useEffect(() => {
     if (detailRefreshTick === 0 || !hit || !needsSessionEntries || hit.meta_error) return;
     let cancelled = false;
-    api(sessionEntriesPath(0))
+    const replaceSnapshot = hit.agent === 'nac';
+    const refreshLimit = replaceSnapshot ? Math.max(entries.length, sessionEntryPageSize) : sessionEntryPageSize;
+    api(sessionEntriesPath(0, refreshLimit))
       .then(e => {
         if (cancelled) return;
         const page = Array.isArray(e) ? e : [];
+        if (activeTab === 'conversation' && replaceSnapshot) {
+          setEntries(page);
+          setEntryCount(page.length);
+          setHasEarlierEntries(page.length === refreshLimit);
+          return;
+        }
         if (activeTab === 'conversation') {
           const next = mergeNewestEntries(page, entries);
           setEntries(next);

@@ -22,6 +22,7 @@ import (
 	"github.com/tmc/cc/cass/collector/har"
 	"github.com/tmc/cc/cass/store"
 	"github.com/tmc/cc/ccpaths"
+	"github.com/tmc/cc/internal/nacread"
 )
 
 // Config configures the service.
@@ -130,6 +131,7 @@ func defaultCollectors() []cass.Collector {
 		&collector.Pi{},
 		&collector.Seshi{},
 		&collector.OTLP{},
+		&collector.NAC{},
 	}
 }
 
@@ -749,6 +751,13 @@ func (s *Service) IndexPaths(ctx context.Context, filePaths []string) (int, erro
 			groups[name] = g
 		}
 		switch name {
+		case "nac":
+			if store, _, ok := nacread.Split(path); ok {
+				path = store
+			}
+			path = strings.TrimSuffix(path, "-wal")
+			path = strings.TrimSuffix(path, "-shm")
+			g.dirs[path] = struct{}{}
 		case "antigravity", "cursor", "openclaw", "opencode", "otlp":
 			g.dirs[path] = struct{}{}
 		default:
@@ -776,7 +785,13 @@ func (s *Service) IndexPaths(ctx context.Context, filePaths []string) (int, erro
 			// Parse via the incremental cache: skip unchanged files, tail only
 			// the appended bytes of grown ones. Only IndexPaths (the long-lived
 			// server's watcher path) uses the cache; one-shot Index does not.
-			errCh <- s.scanIndexPaths(ctx, col, cass.ScanConfig{Paths: paths, Since: since, Parse: s.cache.ParseFile}, ch)
+			scanSince := since
+			if col.Name() == "nac" {
+				// Episodes and worksets can change independently of the
+				// session row's updated_at in this shared database.
+				scanSince = time.Time{}
+			}
+			errCh <- s.scanIndexPaths(ctx, col, cass.ScanConfig{Paths: paths, Since: scanSince, Parse: s.cache.ParseFile}, ch)
 		}(g.collector, dirList)
 
 		var batch []cass.Session
@@ -880,6 +895,8 @@ func spoolForPath(dirs []string, path string) string {
 
 func collectorForPath(path string) cass.Collector {
 	switch cc.Harness(path) {
+	case "nac":
+		return &collector.NAC{}
 	case "antigravity":
 		return &collector.Antigravity{}
 	case "opencode":
@@ -889,6 +906,18 @@ func collectorForPath(path string) cass.Collector {
 		if rel, err := filepath.Rel(filepath.Join(home, "storage"), path); err == nil && filepath.IsLocal(rel) {
 			return &collector.OpenCode{}
 		}
+	}
+	candidate := strings.TrimSuffix(strings.TrimSuffix(path, "-wal"), "-shm")
+	if home, err := ccpaths.NACHome(); err == nil && filepath.Clean(candidate) == filepath.Join(home, "store.db") {
+		return &collector.NAC{}
+	}
+	if store := os.Getenv("CC_NAC_STORE"); store != "" {
+		if abs, err := filepath.Abs(store); err == nil && filepath.Clean(candidate) == abs {
+			return &collector.NAC{}
+		}
+	}
+	if strings.HasSuffix(filepath.ToSlash(candidate), "/.nac/store.db") {
+		return &collector.NAC{}
 	}
 	path = strings.ToLower(filepath.ToSlash(filepath.Clean(path)))
 	switch {

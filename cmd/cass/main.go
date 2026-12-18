@@ -22,6 +22,7 @@ import (
 	"github.com/tmc/cc/cass/store"
 	"github.com/tmc/cc/cass/web"
 	"github.com/tmc/cc/internal/indexredact"
+	"github.com/tmc/cc/internal/nacread"
 	"github.com/tmc/cc/internal/sessionview"
 )
 
@@ -1715,6 +1716,11 @@ func resumeCommand(h cass.Hit) string {
 	}
 
 	switch h.Agent {
+	case "nac":
+		if store, id, ok := nacread.Split(h.SourcePath); ok {
+			return prefix + "nac resume " + shellQuote(id) + " --store-path " + shellQuote(store)
+		}
+		return prefix + "nac resume " + shellQuote(h.SessionID)
 	case "gemini-cli":
 		// CASS keys Gemini sessions by path. The native ID is in the transcript.
 		if entries, err := cc.ReadFile(context.Background(), h.SourcePath); err == nil {
