@@ -10,8 +10,9 @@
 // example on an ephemeral Codex session, leaves the queue untouched.
 //
 // Hook exits successfully and silently. It allows 750 ms for reading up to
-// 1 MiB, checking policy and publishing the record. On failure it allows a
-// further 100 ms to append a fixed diagnostic to hook.log.
+// 1 MiB, checking policy and publishing the record. On failure it uses the
+// remainder of a 1.5 second total budget to append a fixed diagnostic to
+// hook.log.
 //
 // Status prints the decision and the deciding rule. With -json it writes one
 // JSON object, for example {"capture":false,"reason":"global"}. It reads an

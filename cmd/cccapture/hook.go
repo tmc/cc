@@ -25,6 +25,10 @@ func readInput(r io.Reader) ([]byte, error) {
 // hook runs in its own command process. Returning from main ends even a
 // worker blocked in a filesystem call or waiting for the agent to close stdin.
 func hook(args []string) {
+	// Let a quick input failure use the rest of the hook budget for
+	// logging. Even a timed-out input leaves time to open the log.
+	const timeout = 750 * time.Millisecond
+	deadline := time.Now().Add(2 * timeout)
 	done := make(chan string, 1)
 	go func() { done <- appendHook(args, os.Stdin) }()
 
@@ -34,7 +38,7 @@ func hook(args []string) {
 		if reason == "" {
 			return
 		}
-	case <-time.After(750 * time.Millisecond):
+	case <-time.After(timeout):
 		reason = "timeout"
 	}
 
@@ -45,7 +49,7 @@ func hook(args []string) {
 	}()
 	select {
 	case <-logged:
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(time.Until(deadline)):
 	}
 }
 
