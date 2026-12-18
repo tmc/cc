@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/tmc/cc/cass"
 	"github.com/tmc/cc/cass/collector/har"
 	"github.com/tmc/cc/cass/store"
 	"github.com/tmc/cc/cass/trajectory"
@@ -16,9 +17,10 @@ import (
 const trajectoryBatch = 100
 
 // IndexTrajectories imports the request and response contents of captured
-// Messages API calls into the trajectory store. Each path is a capture file
-// that [har.ReadExchanges] reads, or a directory of them. It returns the
-// number of calls read; calls already stored are left unchanged.
+// Messages API calls into the trajectory store, and indexes each call's
+// API request metadata, to which the stored call links. Each path is a
+// capture file that [har.ReadExchanges] reads, or a directory of them. It
+// returns the number of calls read; calls already stored are left unchanged.
 func (s *Service) IndexTrajectories(ctx context.Context, paths ...string) (int, error) {
 	var files []string
 	for _, p := range paths {
@@ -32,12 +34,16 @@ func (s *Service) IndexTrajectories(ctx context.Context, paths ...string) (int, 
 	for _, path := range files {
 		var calls []trajectory.Call
 		var items []trajectory.Item
+		var reqs []cass.APIRequest
 		flush := func() error {
 			if len(calls) == 0 {
 				return nil
 			}
+			if err := s.store.BatchIndexRequests(ctx, reqs); err != nil {
+				return err
+			}
 			err := s.store.SaveTrajectoryCalls(ctx, calls, items)
-			calls, items = calls[:0], items[:0]
+			calls, items, reqs = calls[:0], items[:0], reqs[:0]
 			return err
 		}
 		err := har.ReadExchanges(path, func(x *har.Exchange) error {
@@ -55,6 +61,7 @@ func (s *Service) IndexTrajectories(ctx context.Context, paths ...string) (int, 
 			c.ID = c.Key()
 			calls = append(calls, c)
 			items = append(items, its...)
+			reqs = append(reqs, *r)
 			n++
 			if len(calls) >= trajectoryBatch {
 				return flush()

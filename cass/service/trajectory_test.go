@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tmc/cc/cass"
 	"github.com/tmc/cc/cass/trajectory"
 )
 
@@ -221,6 +222,23 @@ func TestTrajectoryParallelToolResults(t *testing.T) {
 	for _, h := range want {
 		if count(in, h) != 1 {
 			t.Errorf("call 2 input lacks call 1 output %s", h)
+		}
+	}
+}
+
+func TestTrajectoryLinksAPIRequests(t *testing.T) {
+	f := importFixture(t, fxCalls)
+	reqs, err := f.svc.QueryRequestsFiltered(context.Background(), cass.APIRequestFilter{SessionID: fxSession})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make(map[string]bool)
+	for _, r := range reqs {
+		ids[r.ID] = true
+	}
+	for i, c := range f.calls {
+		if c.APIRequestID == "" || !ids[c.APIRequestID] {
+			t.Errorf("call %d links to API request %q, which is not indexed", i+1, c.APIRequestID)
 		}
 	}
 }

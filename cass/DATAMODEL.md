@@ -148,6 +148,23 @@ Stored in `api_requests` table. Provides ground truth for token usage
 that JSONL cannot: accurate output tokens, hidden classifier calls,
 cache creation tokens, rate-limit snapshots, context composition.
 
+### V4a: TrajectoryCall and TrajectoryItem
+
+The request and assembled response of a Messages API call come from the
+same captures by `cass trajectory import` or `cass index -trajectories`
+(package `cass/trajectory`). Each request is split into items: system
+blocks, tool definitions, message content blocks (text, tool_use,
+tool_result, ...), and one item for the remaining top-level fields.
+
+    Item ID:    SHA256(canonical JSON of the redacted item)
+    Call ID:    SHA256(APIRequest.ID + input and output item lists)[:32]
+    Link:       trajectory_calls.api_request_id = api_requests.id
+
+Items are stored once in `trajectory_items` (full-text index
+`trajectory_items_fts`). `trajectory_refs` lists, per call and side
+(0 input, 1 output), the ordered items with their kind, JSON path, role and
+cache_control marker. Headers are not stored.
+
 ### V5: OSProcess
 
 A running `claude` process.
