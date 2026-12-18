@@ -2,9 +2,13 @@ package har
 
 import (
 	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -243,7 +247,8 @@ func parseSessionFlow(raw map[string]any) (sessionV2Entry, bool) {
 	if timing, ok := raw["timing"].(map[string]any); ok {
 		start, haveStart := numberValue(timing["requestStartedAt"])
 		if haveStart {
-			entry.Timestamp = time.Unix(int64(start), 0)
+			sec, frac := math.Modf(start)
+			entry.Timestamp = time.Unix(int64(sec), int64(math.Round(frac*1e9)))
 		}
 		if end, ok := numberValue(timing["requestEndedAt"]); ok && haveStart {
 			entry.Duration = time.Duration((end - start) * float64(time.Second))
@@ -261,7 +266,7 @@ func parseSessionFlow(raw map[string]any) (sessionV2Entry, bool) {
 			}
 		}
 		entry.RequestHeaders = parseSessionHeaders(request)
-		entry.RequestBody, _ = stringValue(request["bodyData"])
+		entry.RequestBody = bodyData(request["bodyData"])
 	}
 
 	if response, ok := raw["response"].(map[string]any); ok {
@@ -271,7 +276,7 @@ func parseSessionFlow(raw map[string]any) (sessionV2Entry, bool) {
 			}
 		}
 		entry.ResponseHeaders = parseSessionHeaders(response)
-		entry.ResponseBody, _ = stringValue(response["bodyData"])
+		entry.ResponseBody = bodyData(response["bodyData"])
 	}
 
 	if client, ok := raw["client"].(map[string]any); ok {
@@ -281,6 +286,24 @@ func parseSessionFlow(raw map[string]any) (sessionV2Entry, bool) {
 	}
 
 	return entry, entry.URL != ""
+}
+
+// bodyData returns a SharedFlowStorage body. Proxyman stores it as
+// base64, gzip-compressed when the server compressed it.
+func bodyData(v any) string {
+	s, _ := stringValue(v)
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		return s
+	}
+	if len(b) > 2 && b[0] == 0x1f && b[1] == 0x8b {
+		if zr, err := gzip.NewReader(bytes.NewReader(b)); err == nil {
+			if plain, err := io.ReadAll(zr); err == nil {
+				b = plain
+			}
+		}
+	}
+	return string(b)
 }
 
 func bodyValue(obj map[string]any) string {
