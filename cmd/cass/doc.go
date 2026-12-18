@@ -26,6 +26,7 @@
 //	subagents  List Task subagent runs.
 //	workflows  List native workflow runs.
 //	requests   Show indexed API request breakdown.
+//	trajectory Show or diff exactly what an API call was given.
 //	mcp        Serve read-only session tools over stdio.
 //	web        Start the web UI server.
 //
@@ -231,6 +232,28 @@
 // index, run:
 //
 //	cass index -skills
+//
+// # Trajectories
+//
+// The trajectory command answers what each captured API call was given,
+// including after compaction or an edit. It splits every request into
+// items (system blocks, tool definitions, message content blocks such as
+// tool_use and tool_result), stores each distinct item once, and records per
+// call the ordered list of items it was given and the list it produced:
+//
+//	cass trajectory import ~/Desktop/Session.proxymansessionv2
+//	cass trajectory list <session>
+//	cass trajectory show <session> 12
+//	cass trajectory show -body <session> 12
+//	cass trajectory diff <session> 11 12
+//	cass trajectory search 'compaction summary'
+//	cass index -session-dir <dir> -trajectories
+//
+// Calls are numbered from 1 in time order, as list prints them. show -body
+// rebuilds the request body from its items, in the canonical JSON form the
+// [github.com/tmc/cc/cass/trajectory] package describes. diff lists the
+// input items of the first call missing from the second, and the reverse.
+// Items are redacted like the rest of the index; HTTP headers are not stored.
 //
 // List subagent runs for a session:
 //

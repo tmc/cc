@@ -63,6 +63,7 @@ func run() error {
 		fmt.Fprintln(os.Stderr, "  subagents  list Task subagent runs")
 		fmt.Fprintln(os.Stderr, "  workflows  list native workflow runs")
 		fmt.Fprintln(os.Stderr, "  requests   show indexed API request breakdown")
+		fmt.Fprintln(os.Stderr, "  trajectory show or diff exactly what an API call was given")
 		fmt.Fprintln(os.Stderr, "  usage      token utilization by weekday, repository, model or day")
 		fmt.Fprintln(os.Stderr, "  mcp        serve read-only session tools over stdio")
 		fmt.Fprintln(os.Stderr, "  web        start web UI server")
@@ -130,6 +131,8 @@ func run() error {
 		return runWorkflows(ctx, svc, args[1:], *jsonOutput)
 	case "requests":
 		return runRequests(ctx, svc, args[1:], *jsonOutput)
+	case "trajectory":
+		return runTrajectory(ctx, svc, args[1:], *jsonOutput, os.Stdout)
 	case "usage":
 		return runUsage(ctx, svc, args[1:], *jsonOutput)
 	case "web":
@@ -303,6 +306,7 @@ func runIndex(ctx context.Context, svc *service.Service, args []string, jsonOut 
 	noArtifactDirs := fs.Bool("no-artifact-dirs", false, "disable artifact dir scanning")
 	skills := fs.Bool("skills", false, "re-extract skill use from every session file, rewriting only skill rows")
 	friction := fs.Bool("friction", false, "refresh friction metrics for indexed sessions")
+	trajectories := fs.Bool("trajectories", false, "also store each captured API call's input and output items (see cass trajectory)")
 	fs.Parse(args)
 
 	if *friction {
@@ -375,6 +379,26 @@ func runIndex(ctx context.Context, svc *service.Service, args []string, jsonOut 
 		}
 	}
 
+	trajectoryCount := 0
+	if *trajectories {
+		var captures []string
+		for _, p := range []string{requestDir, *sessionDir} {
+			if p != "" {
+				captures = append(captures, p)
+			}
+		}
+		if !targeted && *artifactDirs && !*noArtifactDirs {
+			if home, err := os.UserHomeDir(); err == nil {
+				found, _ := filepath.Glob(filepath.Join(home, ".it2", "sessions", "*", "proxy-traffic.*.jsonl"))
+				captures = append(captures, found...)
+			}
+		}
+		trajectoryCount, err = svc.IndexTrajectories(ctx, captures...)
+		if err != nil {
+			return fmt.Errorf("index trajectories: %w", err)
+		}
+	}
+
 	// Non-fatal: team configs may not exist.
 	teamConfigCount := 0
 	jobCount := 0
@@ -393,6 +417,7 @@ func runIndex(ctx context.Context, svc *service.Service, args []string, jsonOut 
 			"har_requests":       harCount,
 			"sessionv2_requests": sessionV2Count,
 			"artifact_requests":  artifactCount,
+			"trajectory_calls":   trajectoryCount,
 			"team_configs":       teamConfigCount,
 			"jobs":               jobCount,
 			"agent_defs":         agentDefCount,
@@ -408,6 +433,9 @@ func runIndex(ctx context.Context, svc *service.Service, args []string, jsonOut 
 	}
 	if artifactCount > 0 {
 		fmt.Printf("indexed %d artifact requests\n", artifactCount)
+	}
+	if trajectoryCount > 0 {
+		fmt.Printf("read %d API calls into the trajectory store\n", trajectoryCount)
 	}
 	if teamConfigCount > 0 {
 		fmt.Printf("indexed %d team configs\n", teamConfigCount)
