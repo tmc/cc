@@ -557,6 +557,10 @@ func TestCleanHarness(t *testing.T) {
 	if _, err := cleanHarness("vim"); err == nil {
 		t.Fatal("cleanHarness(vim) succeeded")
 	}
+	got, err = cleanHarness(" Grok ")
+	if err != nil || got != "grok" {
+		t.Fatalf("cleanHarness Grok = %q, %v; want grok, nil", got, err)
+	}
 }
 
 func TestFileHasToolMatchCommandAndResult(t *testing.T) {

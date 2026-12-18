@@ -68,9 +68,11 @@ func TestParseHarnessFilter(t *testing.T) {
 			in:      "claude, codex ,gemini",
 			wantSet: map[string]bool{"claude": true, "codex": true, "gemini": true},
 		},
-		{name: "all six valid names", in: "claude,codex,gemini,opencode,pi,antigravity",
+		{name: "all eight valid names", in: "claude,codex,gemini,grok,opencode,pi,antigravity,nac",
 			wantSet: map[string]bool{
 				"claude": true, "codex": true, "gemini": true,
+				"grok":     true,
+				"nac":      true,
 				"opencode": true, "pi": true, "antigravity": true,
 			}},
 		{name: "empty tokens skipped", in: "claude,,codex", wantSet: map[string]bool{"claude": true, "codex": true}},

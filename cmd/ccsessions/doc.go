@@ -1,11 +1,14 @@
 // Command ccsessions lists recent coding-agent sessions.
 //
 // ccsessions reads session files from the Claude Code, Gemini CLI, Codex CLI,
-// opencode, pi, and Antigravity session directories and prints one row per
+// OpenCode, pi, NAC, and Antigravity stores and prints one row per
 // session with timestamp, ID, project, message counts, and (with -v) the
 // first user prompt. Rows for agent-team sessions, including Antigravity
 // swarm members, are marked agent:NAME for a member and team-lead for the
 // lead or swarm coordinator.
+//
+// The grok filter recognizes paths under GROK_HOME/sessions. Discovery
+// does not yet import native Grok update logs.
 //
 // # Usage
 //
@@ -19,6 +22,8 @@
 //	-format FMT    Output format: text (default), json, jsonl.
 //	-n N           Cap output to N sessions (default 50).
 //	-v             Verbose: include the first user message.
+//	-dir DIR       Only show sessions recorded in DIR.
+//	-harness NAME  Only show sessions from NAME (for example, codex or nac).
 //	-index         Read sessions-index.json instead of scanning every
 //	               JSONL file. Faster but reports a smaller schema.
 //	-waiting       Only show sessions blocked at an unanswered question

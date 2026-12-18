@@ -3,7 +3,7 @@
 // ccresume searches recent sessions for a query (positional argument, or the
 // clipboard if -clip is set), groups results by git worktree, and prints the
 // resume command for the best match (e.g. claude -r <id>, or the agent-specific
-// form for codex, gemini, opencode, pi, and antigravity sessions). With -l the
+// form for codex, gemini, opencode, pi, nac, and antigravity sessions). With -l the
 // resume is launched directly. The default sort ranks an exact session ID
 // or path ahead of mentions in other sessions.
 // This includes an OpenCode database selector such as opencode.db#ses_ID.
@@ -58,7 +58,7 @@
 //	-result text Only include sessions with a tool result containing text.
 //	-wrote path  Only include sessions that wrote a file matching path (or glob).
 //	-dir path    Only include sessions recorded in this directory.
-//	-harness h   Only include sessions from h (for example, codex).
+//	-harness h   Only include sessions from h (for example, codex or nac).
 //	-sid-side s  For an it2 send-text line query, resume the src (default) or dst pane.
 //	-sort mode   Order matches by relevance (default) or recency.
 //	-info            Annotate each resume line with session name, size, an occurrence sparkline, and running state (implies -show-is-running).

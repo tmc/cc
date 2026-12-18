@@ -43,7 +43,7 @@ var (
 	maxToolBytesFlag = flag.Int("max-tool-bytes", 0, "truncate any single tool payload to N bytes (0 = off)")
 	thinkingFlag     = flag.Bool("thinking", false, "keep assistant thinking blocks as text")
 	noiseFlag        = flag.Bool("drop-noise", true, "drop harness noise turns (slash-command expansions, instruction/context preambles)")
-	harnessFlag      = flag.String("harness", "", "comma-separated harness allowlist for discovery: claude,codex,gemini,opencode,pi,antigravity,nac (empty = all)")
+	harnessFlag      = flag.String("harness", "", "comma-separated harness allowlist for discovery: claude,codex,gemini,grok,opencode,pi,antigravity,nac (empty = all)")
 	verboseFlag      = flag.Bool("v", false, "verbose progress and a final summary on stderr")
 )
 
@@ -202,7 +202,7 @@ func parseHarnessFilter(s string) (map[string]bool, error) {
 	}
 	valid := map[string]bool{
 		"claude": true, "codex": true, "gemini": true,
-		"opencode": true, "pi": true, "antigravity": true, "nac": true,
+		"grok": true, "opencode": true, "pi": true, "antigravity": true, "nac": true,
 	}
 	set := make(map[string]bool)
 	for name := range strings.SplitSeq(s, ",") {
@@ -211,7 +211,7 @@ func parseHarnessFilter(s string) (map[string]bool, error) {
 			continue
 		}
 		if !valid[name] {
-			return nil, usagef("unknown harness %q (want claude, codex, gemini, opencode, pi, antigravity, or nac)", name)
+			return nil, usagef("unknown harness %q (want claude, codex, gemini, grok, opencode, pi, antigravity, or nac)", name)
 		}
 		set[name] = true
 	}

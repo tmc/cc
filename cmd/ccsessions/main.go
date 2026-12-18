@@ -263,7 +263,7 @@ func readClaudeWaiting() (map[string][]string, error) {
 func cleanHarness(harness string) (string, error) {
 	harness = strings.ToLower(strings.TrimSpace(harness))
 	switch harness {
-	case "", "claude", "codex", "gemini", "opencode", "pi", "antigravity", "nac":
+	case "", "claude", "codex", "gemini", "grok", "opencode", "pi", "antigravity", "nac":
 		return harness, nil
 	default:
 		return "", fmt.Errorf("unknown harness %q", harness)
