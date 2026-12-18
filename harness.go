@@ -10,13 +10,14 @@ import (
 	"github.com/tmc/cc/ccpaths"
 	"github.com/tmc/cc/internal/antigravityread"
 	"github.com/tmc/cc/internal/geminiread"
+	"github.com/tmc/cc/internal/nacread"
 	"github.com/tmc/cc/internal/opencoderead"
 	"github.com/tmc/cc/internal/otelread"
 	"github.com/tmc/cc/internal/piread"
 )
 
 // Harness reports which coding-agent harness produced the session at path,
-// one of "claude", "codex", "gemini", "opencode", "pi", or "antigravity".
+// one of "claude", "codex", "gemini", "opencode", "pi", "nac", or "antigravity".
 // It returns "otlp" for OpenTelemetry traces and "unknown" for unrecognized
 // paths. It classifies by path and performs only the I/O needed by the
 // format predicates. Claude and Codex entries can omit their source.
@@ -52,6 +53,9 @@ func Harness(path string) string {
 // nativeSession selects a path-based reader. All other paths go through
 // ReadAll, which can also recognize a command's stdout by its first line.
 func nativeSession(path string) string {
+	if nacread.IsSessionPath(path) {
+		return "nac"
+	}
 	if otelread.IsSessionPath(path) {
 		return "otlp"
 	}

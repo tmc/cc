@@ -20,6 +20,7 @@ import (
 	"github.com/tmc/cc/internal/codexread"
 	"github.com/tmc/cc/internal/geminiread"
 	"github.com/tmc/cc/internal/indexredact"
+	"github.com/tmc/cc/internal/nacread"
 	"github.com/tmc/cc/internal/opencoderead"
 	"github.com/tmc/cc/internal/otelread"
 	"github.com/tmc/cc/internal/piread"
@@ -446,12 +447,15 @@ func ReadAll(ctx context.Context, r io.Reader) ([]Entry, error) {
 }
 
 // ReadFile reads a native session or normalized JSONL transcript.
+// Append #nac:SESSION_ID to a NAC store, escaping the ID as a URL query value.
 // Append #ses_ID to an OpenCode database path to select one session.
 func ReadFile(ctx context.Context, path string) ([]Entry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	switch nativeSession(path) {
+	case "nac":
+		return nacread.ReadFile(ctx, path)
 	case "otlp":
 		return otelread.ReadFile(ctx, path)
 	case "opencode":
@@ -504,7 +508,7 @@ func ReadFileFrom(ctx context.Context, path string, offset int64) (entries []Ent
 		return nil, 0, nil, ErrTailInvalid
 	}
 	switch snapshotFormat(path) {
-	case "otlp", "opencode", "antigravity", "gemini", "claude", "codex":
+	case "nac", "otlp", "opencode", "antigravity", "gemini", "claude", "codex":
 		if offset != 0 {
 			return nil, 0, nil, ErrTailInvalid
 		}
@@ -569,7 +573,7 @@ func ReadFileWithOffset(ctx context.Context, path string) (entries []Entry, offs
 		if err != nil {
 			return nil, 0, nil, err
 		}
-		file, _, _ := opencoderead.DatabasePath(path)
+		file := sessionSource(path)
 		info, err := os.Stat(file)
 		if err != nil {
 			return nil, 0, nil, err
@@ -682,7 +686,7 @@ func readLine(br *bufio.Reader) (line []byte, complete bool, err error) {
 
 // ReadFileWithSubagents reads a session and merges entries from [ReadSubagents].
 // Subagent entries are tagged with AgentID and IsSidechain=true.
-// The merged result is sorted by timestamp.
+// The merged result is sorted by timestamp. NAC episodes precede the final update.
 func ReadFileWithSubagents(ctx context.Context, path string) ([]Entry, error) {
 	entries, err := ReadFile(ctx, path)
 	if err != nil {
@@ -691,6 +695,14 @@ func ReadFileWithSubagents(ctx context.Context, path string) ([]Entry, error) {
 	subs, err := readSubagents(ctx, path, entries)
 	if err != nil {
 		return entries, err
+	}
+	if nacread.IsSessionPath(path) {
+		if len(subs) == 0 {
+			return entries, nil
+		}
+		updated := entries[len(entries)-1]
+		entries = append(entries[:len(entries)-1], subs...)
+		return append(entries, updated), nil
 	}
 	entries = append(entries, subs...)
 	sort.SliceStable(entries, func(i, j int) bool {
@@ -710,6 +722,9 @@ func ReadSubagents(ctx context.Context, path string) ([]Entry, error) {
 func readSubagents(ctx context.Context, path string, parent []Entry) ([]Entry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if nacread.IsSessionPath(path) {
+		return nacread.ReadEpisodes(ctx, path)
 	}
 	var children []Subagent
 	var err error
@@ -847,6 +862,14 @@ func newSummarizer(file string) *summarizer {
 
 func (sum *summarizer) add(e Entry) {
 	s, seenCWDs := &sum.s, sum.seenCWDs
+	if s.Model == "" && e.Source == "nac" && e.Type == "session_meta" {
+		var metadata struct {
+			Model string `json:"model"`
+		}
+		if json.Unmarshal(e.Data, &metadata) == nil {
+			s.Model = metadata.Model
+		}
+	}
 	s.TotalLines++
 	if e.Inherited {
 		return
@@ -1105,6 +1128,11 @@ func FindSessionFiles(ctx context.Context, since time.Duration, project string) 
 			return nil, err
 		}
 	}
+	nac, err := nacSessionFiles(ctx, cutoff, project)
+	if err != nil {
+		return nil, err
+	}
+	files = append(files, nac...)
 	return files, nil
 }
 

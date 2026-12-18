@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tmc/cc/internal/nacread"
 	"github.com/tmc/cc/internal/opencoderead"
 )
 
@@ -16,7 +17,13 @@ import (
 // the last since duration. It returns an error when no session matches or
 // when the ID is ambiguous; the ambiguity error lists every match.
 func ResolveSessionFile(ctx context.Context, arg string, since time.Duration) (string, error) {
-	file, _, _ := opencoderead.DatabasePath(arg)
+	if nacread.IsSessionPath(arg) {
+		if _, err := ReadFile(ctx, arg); err != nil {
+			return "", err
+		}
+		return arg, nil
+	}
+	file := sessionSource(arg)
 	if _, err := os.Stat(file); err == nil {
 		return arg, nil
 	}
@@ -52,4 +59,13 @@ func ResolveSessionFile(ctx context.Context, arg string, since time.Duration) (s
 		return "", fmt.Errorf("ambiguous session %q: %d matches:\n  %s",
 			arg, len(hits), strings.Join(hits, "\n  "))
 	}
+}
+
+// sessionSource returns the file backing a session locator.
+func sessionSource(path string) string {
+	if store, _, ok := nacread.Split(path); ok {
+		return store
+	}
+	file, _, _ := opencoderead.DatabasePath(path)
+	return file
 }

@@ -1,0 +1,43 @@
+[
+  {
+    "session_id": "synthetic-tool-session",
+    "cwd": "/workspace/session-data/tool-fixture",
+    "model": "fixture-model",
+    "created_at": "2026-10-04 19:00:00.123456789",
+    "updated_at": "2026-10-04 19:02:00.123456789",
+    "messages": [
+      {"role": "system", "content": "Inspect the requested fixture files."},
+      {"role": "user", "content": "Read the sample inventory."},
+      {
+        "role": "assistant",
+        "content": null,
+        "reasoning_text": "Read the inventory and its index.",
+        "tool_calls": [
+          {"id": "read-inventory", "function": {"name": "read_file", "arguments": "{\"path\":\"inventory.txt\"}"}},
+          {"id": "read-index", "function": {"name": "read_file", "arguments": "{\"path\":\"index.txt\"}"}}
+        ]
+      },
+      {"role": "tool", "tool_call_id": "read-inventory", "content": "pear\nplum"},
+      {"role": "tool", "tool_call_id": "read-index", "content": "Two entries."},
+      {"role": "assistant", "content": "The inventory contains two fruits."},
+      {"role": "user", "content": "Which fruit comes first?"},
+      {"role": "assistant", "reasoning_content": "Use the order in the inventory.", "content": "Pear comes first."}
+    ],
+    "usages": [
+      {"input_tokens": 31, "output_tokens": 12, "cache_read_tokens": 5, "cache_write_tokens": 2},
+      {"input_tokens": 47, "output_tokens": 8, "cache_read_tokens": 20, "cache_write_tokens": 1}
+    ]
+  },
+  {
+    "session_id": "synthetic-chat-session",
+    "cwd": "/workspace/session-data/chat-fixture",
+    "model": "fixture-model-no-usage",
+    "created_at": "2026-10-04T20:00:00Z",
+    "updated_at": "2026-10-04T20:01:00Z",
+    "messages": [
+      {"role": "user", "content": "Name a common garden herb."},
+      {"role": "assistant", "content": "Parsley."}
+    ],
+    "usages": [null]
+  }
+]

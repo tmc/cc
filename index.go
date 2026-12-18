@@ -130,6 +130,7 @@ func AllIndexEntries(since time.Duration, project string) ([]IndexEntry, error) 
 		geminiCLIIndexEntries,
 		piIndexEntries,
 		antigravityIndexEntries,
+		nacIndexEntries,
 	}
 	out := make([][]IndexEntry, len(scans))
 	errs := make([]error, len(scans))

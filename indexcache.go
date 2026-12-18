@@ -17,6 +17,7 @@ import (
 	"github.com/tmc/cc/ccredact"
 	"github.com/tmc/cc/internal/antigravityread"
 	"github.com/tmc/cc/internal/indexredact"
+	"github.com/tmc/cc/internal/nacread"
 )
 
 // Building an index entry for a harness without its own index file means
@@ -435,12 +436,12 @@ func (c *entryCache) prune() {
 	}
 	home, _ := os.UserHomeDir()
 	for k, e := range c.Entries {
-		if _, err := os.Stat(expandCacheHome(e.Entry.FullPath, home)); err != nil {
+		if _, err := os.Stat(sessionSource(expandCacheHome(e.Entry.FullPath, home))); err != nil {
 			delete(c.Entries, k)
 		}
 	}
 	for k, s := range c.Summaries {
-		if _, err := os.Stat(expandCacheHome(s.Summary.File, home)); err != nil {
+		if _, err := os.Stat(sessionSource(expandCacheHome(s.Summary.File, home))); err != nil {
 			delete(c.Summaries, k)
 		}
 	}
@@ -450,6 +451,9 @@ func (c *entryCache) prune() {
 // itself, or, for a session held in a directory, the transcripts it is read
 // from, followed by the version of the code that derives records from it.
 func sessionStamp(path string) string {
+	if store, _, ok := nacread.Split(path); ok {
+		return stampFiles(store, store+"-wal")
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return ""

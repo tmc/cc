@@ -82,7 +82,7 @@ func (t *Tail) Reset() {
 // The anchor does not detect rewrites elsewhere in a growing prefix. Writers
 // must append; this is not an integrity check over the complete prefix.
 //
-// OTLP, Pi, OpenCode, Antigravity, and Gemini CLI return replacement
+// OTLP, Pi, NAC, OpenCode, Antigravity, and Gemini CLI return replacement
 // snapshots on every poll.
 func (t *Tail) Poll(ctx context.Context) (TailUpdate, error) {
 	if t == nil || t.path == "" {

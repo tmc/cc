@@ -1,5 +1,5 @@
-// Package cc reads Claude Code, Codex, Gemini CLI, OpenCode, pi, and
-// Antigravity sessions.
+// Package cc reads Claude Code, Codex, Gemini CLI, OpenCode, pi,
+// Antigravity, and NAC sessions.
 //
 // [ReadFile] selects the native reader and resolves related files.
 // [ReadAll] accepts Gemini CLI snapshots and journals, OpenCode exports,
