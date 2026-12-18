@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -185,5 +187,83 @@ func TestSubagentMetaFieldsAndWorkflows(t *testing.T) {
 		wf.Meta.RequestNonInteractive || wf.Meta.PickedEffortModel != "opus" ||
 		wf.Meta.Finished != nil {
 		t.Fatalf("wf = %+v, meta = %+v", wf, wf.Meta)
+	}
+}
+
+func TestCodexForkWithCopiedParent(t *testing.T) {
+	const parentHeader = `{"type":"session_meta","payload":{"id":"parent","thread_source":"user","source":"cli"}}`
+	const childHeader = `{"type":"session_meta","payload":{"id":"child","session_id":"parent","thread_source":"subagent","forked_from_id":"parent","parent_thread_id":"parent"}}`
+	const parentTurn = `{"type":"turn_context","payload":{"model":"original"}}`
+	const childTurn = `{"type":"turn_context","payload":{"model":"actual"}}`
+	const settings = `{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"child","thread_settings":{"model":"requested"}}}`
+	const counter = `{"type":"token_usage_record","payload":{"thread_id":"child","response_id":"r","usage":{"input_tokens":20,"output_tokens":1}}}`
+	root := filepath.Join(t.TempDir(), "sessions")
+	parent := filepath.Join(root, "rollout-parent.jsonl")
+	child := filepath.Join(root, "2026", "rollout-child.jsonl")
+	writeTestFile(t, parent, parentHeader+"\n"+parentTurn+"\n"+codexAssistant+"\n")
+	log := strings.Join([]string{childHeader, parentHeader, parentTurn, codexAssistant, settings, childTurn, codexAssistant, counter, ""}, "\n")
+	writeTestFile(t, child, log)
+	stream, whole := readBoth(t, log)
+	tail, err := NewTail(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update, err := tail.Poll(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range [][]Entry{stream, whole, update.Entries} {
+		if len(input) != 8 {
+			t.Fatalf("got %d entries, want 8", len(input))
+		}
+		for i, e := range input {
+			inherited := 1 <= i && i <= 3
+			id := "child"
+			if inherited {
+				id = "parent"
+			}
+			if e.Inherited != inherited || e.SessionID != id {
+				t.Errorf("row %d: got session %q, inherited %v", i, e.SessionID, e.Inherited)
+			}
+		}
+		if input[3].Message.Usage != nil || input[6].Message.RequestID != "r" || input[6].Message.Model != "actual" {
+			t.Errorf("usage crossed thread boundary")
+		}
+		sum := Summarize(child, input)
+		if sum.SessionID != "child" || !slices.Equal(sum.ModelHistory, []string{"actual"}) {
+			t.Errorf("child summary: %+v", sum)
+		}
+	}
+	children, err := Subagents(t.Context(), parent)
+	if err != nil || len(children) != 1 || len(children[0].Entries) != 5 || children[0].AgentID != "child" {
+		t.Fatalf("children: %+v, %v", children, err)
+	}
+	merged, err := ReadFileWithSubagents(t.Context(), parent)
+	if err != nil || len(merged) != 8 {
+		t.Fatalf("merged: %d entries, %v", len(merged), err)
+	}
+	if got := Summarize(parent, merged); got.SessionID != "parent" || !slices.Equal(got.ModelHistory, []string{"original"}) {
+		t.Errorf("parent summary: %+v", got)
+	}
+	for _, e := range merged {
+		if e.Inherited || e.IsSidechain && e.AgentID != "child" {
+			t.Errorf("merged entry: %+v", e)
+		}
+	}
+}
+
+func TestReadSubagentTeamWorkflow(t *testing.T) {
+	dir := t.TempDir()
+	parent := filepath.Join(dir, "lead.jsonl")
+	writeTestFile(t, parent, `{"type":"user","sessionId":"lead"}`)
+	child := filepath.Join(dir, "lead", "subagents", "workflows", "wf_123", "agent-worker")
+	writeTestFile(t, child+".jsonl", `{"type":"assistant","message":{"role":"assistant","model":"b","content":"ok"}}`)
+	writeTestFile(t, child+".meta.json", `{"name":"tester","teamName":"tools"}`)
+	entries, err := ReadSubagents(t.Context(), parent)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("got %d entries, %v", len(entries), err)
+	}
+	if e := entries[0]; e.AgentName != "tester" || e.AgentID != "worker" || e.TeamName != "tools" || !e.IsSidechain {
+		t.Errorf("worker entry: %+v", e)
 	}
 }

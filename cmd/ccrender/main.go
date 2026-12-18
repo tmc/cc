@@ -3,9 +3,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 
@@ -14,7 +17,9 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/ccpaths"
+	"github.com/tmc/cc/internal/antigravityread"
 	"github.com/tmc/cc/internal/ccfmt"
+	"github.com/tmc/cc/internal/opencoderead"
 	"github.com/tmc/cc/internal/sessionview"
 	"github.com/tmc/cc/internal/transcript"
 )
@@ -106,18 +111,18 @@ var (
 )
 
 type model struct {
-	file       string
-	entries    []cc.Entry
-	offset     int64
-	tailable   bool // offset-based tailing works (raw claude/codex JSONL)
-	size       int64
-	viewport   viewport.Model
-	timestamps bool
-	expand     bool
-	follow     bool
-	width      int
-	height     int
-	ready      bool
+	file             string
+	entries          []cc.Entry
+	tail             *cc.Tail
+	parent, children []cc.Entry
+	files            []fileStamp
+	viewport         viewport.Model
+	timestamps       bool
+	expand           bool
+	follow           bool
+	width            int
+	height           int
+	ready            bool
 }
 
 type tickMsg struct{}
@@ -129,36 +134,137 @@ func newModel(file string) (model, error) {
 		expand:     *expandFlag,
 		follow:     *followFlag,
 	}
-	// Offset tailing reads raw claude, codex, and pi JSONL lines. Every initial render
-	// includes sidechain entries, the same session view ccfmt uses.
 	switch cc.Harness(file) {
-	case "claude", "codex", "pi":
-		entries, offset, _, err := cc.ReadFileWithOffset(context.Background(), file)
+	case "claude", "codex":
+		tail, err := cc.NewTail(file)
 		if err != nil {
 			return model{}, err
 		}
-		if cc.Harness(file) != "pi" {
-			subs, err := cc.ReadSubagents(context.Background(), file)
-			if err != nil {
-				return model{}, err
-			}
-			entries = append(entries, subs...)
-			sort.SliceStable(entries, func(i, j int) bool {
-				return entries[i].Timestamp.Before(entries[j].Timestamp)
-			})
-		}
-		m.entries, m.offset, m.tailable = entries, offset, true
-	default:
-		entries, err := cc.ReadFileWithSubagents(context.Background(), file)
+		m.tail = tail
+		m.children, err = cc.ReadSubagents(context.Background(), file)
 		if err != nil {
 			return model{}, err
-		}
-		m.entries = entries
-		if fi, err := os.Stat(file); err == nil {
-			m.size = fi.Size()
 		}
 	}
-	return m, nil
+	_, err := m.refresh(context.Background())
+	return m, err
+}
+
+type fileStamp struct {
+	path string
+	size int64
+	mod  time.Time
+}
+
+// A worker can respond while the coordinator's transcript stays unchanged.
+// Watch the files under logs rather than the conversation directory's size.
+func sessionFiles(ctx context.Context, file string) ([]fileStamp, error) {
+	var files []fileStamp
+	add := func(path string) error {
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		files = append(files, fileStamp{path, info.Size(), info.ModTime()})
+		return nil
+	}
+	if db, _, ok := opencoderead.DatabasePath(file); ok {
+		if err := add(db); err != nil {
+			return nil, err
+		}
+		// A commit can change only the write-ahead log.
+		if err := add(db + "-wal"); err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		return files, nil
+	}
+	if !antigravityread.IsSessionPath(file) {
+		err := add(file)
+		return files, err
+	}
+	dir := antigravityread.SessionDir(file)
+	workers, err := antigravityread.SubagentFiles(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range append(workers, file) {
+		dir := antigravityread.SessionDir(path)
+		if path == dir {
+			path, _ = antigravityread.TranscriptFile(dir)
+			if path == "" {
+				path = dir
+			}
+		}
+		if chunks := antigravityread.ChunkDir(path); chunks != "" {
+			parts, err := os.ReadDir(chunks)
+			if err != nil {
+				return nil, err
+			}
+			for _, part := range parts {
+				if err := add(filepath.Join(chunks, part.Name())); err != nil {
+					return nil, err
+				}
+			}
+			continue
+		}
+		if err := add(path); err != nil {
+			return nil, err
+		}
+		if filepath.Base(path) == "transcript_full.jsonl" {
+			if err := add(filepath.Join(filepath.Dir(path), "transcript.jsonl")); err != nil && !os.IsNotExist(err) {
+				return nil, err
+			}
+		}
+	}
+	return files, nil
+}
+
+func (m *model) refresh(ctx context.Context) (bool, error) {
+	if m.tail == nil {
+		files, err := sessionFiles(ctx, m.file)
+		if err != nil {
+			return false, err
+		}
+		// An OpenCode JSON tree can rewrite a part without touching
+		// its session file. SQLite changes are covered by sessionFiles.
+		_, _, db := opencoderead.DatabasePath(m.file)
+		if m.files != nil && slices.Equal(m.files, files) && (db || cc.Harness(m.file) != "opencode") {
+			return false, nil
+		}
+		entries, err := cc.ReadFileWithSubagents(ctx, m.file)
+		if err != nil {
+			return false, err
+		}
+		m.entries, m.files = entries, files
+		return true, nil
+	}
+
+	update, err := m.tail.Poll(ctx)
+	if errors.Is(err, cc.ErrTailInvalid) {
+		m.tail.Reset()
+		update, err = m.tail.Poll(ctx)
+	}
+	if err != nil {
+		return false, err
+	}
+	if !update.Replace && len(update.Revisions) == 0 && len(update.Entries) == 0 {
+		return false, nil
+	}
+	// A revision's index is relative to the parent, before merging the
+	// worker entries in timestamp order.
+	if update.Replace {
+		m.parent = nil
+	}
+	for _, r := range update.Revisions {
+		m.parent[r.Index] = r.Entry
+	}
+	m.parent = append(m.parent, update.Entries...)
+	m.entries = m.parent
+	if len(m.children) != 0 {
+		m.entries = slices.Concat(m.parent, m.children)
+		sort.SliceStable(m.entries, func(i, j int) bool { return m.entries[i].Timestamp.Before(m.entries[j].Timestamp) })
+	}
+	return true, nil
 }
 
 func tick() tea.Cmd {
@@ -192,30 +298,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.follow {
 			return m, nil
 		}
-		if m.tailable {
-			entries, newOffset, _, err := cc.ReadFileFrom(context.Background(), m.file, m.offset)
-			if err == nil && len(entries) > 0 {
-				atBottom := m.viewport.AtBottom()
-				m.entries = append(m.entries, entries...)
-				m.offset = newOffset
-				m.viewport.SetContent(m.render())
-				if atBottom {
-					m.viewport.GotoBottom()
-				}
-			} else if err == nil {
-				m.offset = newOffset
-			}
-			return m, tick()
-		}
-		if fi, err := os.Stat(m.file); err == nil && fi.Size() != m.size {
-			if entries, err := cc.ReadFile(context.Background(), m.file); err == nil {
-				atBottom := m.viewport.AtBottom()
-				m.entries = entries
-				m.size = fi.Size()
-				m.viewport.SetContent(m.render())
-				if atBottom {
-					m.viewport.GotoBottom()
-				}
+		if changed, err := m.refresh(context.Background()); err == nil && changed {
+			atBottom := m.viewport.AtBottom()
+			m.viewport.SetContent(m.render())
+			if atBottom {
+				m.viewport.GotoBottom()
 			}
 		}
 		return m, tick()

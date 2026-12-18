@@ -1,0 +1,6 @@
+{"type":"step_start","timestamp":1710000000010,"sessionID":"ses_run","part":{"id":"prt_a","sessionID":"ses_run","messageID":"msg_1","type":"step-start"}}
+{"type":"tool_use","timestamp":1710000000012,"sessionID":"ses_run","part":{"partID":"prt_b","sessionID":"ses_run","messageID":"msg_1","type":"tool","id":"call_read","tool":"read","state":{"status":"completed","input":{"path":"sample.txt"},"output":"A sample","metadata":{"content":[{"type":"text","text":"A sample"}]}}}}
+{"type":"step_finish","timestamp":1710000000013,"sessionID":"ses_run","part":{"id":"prt_c","sessionID":"ses_run","messageID":"msg_1","type":"step-finish","reason":"tool-calls","cost":0,"tokens":{"input":81,"output":10,"reasoning":3,"cache":{"read":20,"write":0}}}}
+{"type":"step_start","timestamp":1710000000015,"sessionID":"ses_run","part":{"id":"prt_d","sessionID":"ses_run","messageID":"msg_2","type":"step-start"}}
+{"type":"text","timestamp":1710000000017,"sessionID":"ses_run","part":{"id":"prt_e","sessionID":"ses_run","messageID":"msg_2","type":"text","text":"A sample ✓"}}
+{"type":"step_finish","timestamp":1710000000018,"sessionID":"ses_run","part":{"id":"prt_f","sessionID":"ses_run","messageID":"msg_2","type":"step-finish","reason":"stop","cost":0,"tokens":{"input":82,"output":11,"reasoning":3,"cache":{"read":20,"write":0}}}}

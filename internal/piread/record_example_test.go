@@ -8,6 +8,6 @@ import (
 
 func ExampleDecodeRecord() {
 	e, err := piread.DecodeRecord([]byte(`{"type":"model_change"}`))
-	fmt.Println(e.Type, err)
-	// Output: model_change <nil>
+	fmt.Println(e.Subtype, err)
+	// Output: model_switch <nil>
 }

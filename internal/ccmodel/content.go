@@ -91,16 +91,24 @@ func (m *Message) IsToolResultOnly() bool {
 // Returns "" if the block is not a Bash tool_use or the input is unparseable.
 func (b ContentBlock) BashCommand() string {
 	// Harnesses vary in case: Claude records "Bash", pi records "bash".
-	if b.Type != "tool_use" || !strings.EqualFold(b.Name, "Bash") || len(b.Input) == 0 {
+	if b.Type != "tool_use" || (!strings.EqualFold(b.Name, "Bash") && b.Name != "run_command") || len(b.Input) == 0 {
 		return ""
 	}
 	var in struct {
-		Command string `json:"command"`
+		Command     string `json:"command"`
+		CommandLine string `json:"CommandLine"`
+		Cmd         string `json:"cmd"`
 	}
 	if json.Unmarshal(b.Input, &in) != nil {
 		return ""
 	}
-	return in.Command
+	if in.Command != "" {
+		return in.Command
+	}
+	if in.CommandLine != "" {
+		return in.CommandLine
+	}
+	return in.Cmd
 }
 
 // ImageBlocks returns image-bearing blocks from the message content.
@@ -142,6 +150,18 @@ func collectText(parts *[]string, v any) {
 			collectText(parts, it)
 		}
 	case map[string]any:
+		switch x["type"] {
+		case "image", "input_image", "local_image":
+			return
+		case "file":
+			// Do not expand a binary attachment or data URI as result text.
+			if x["data"] != nil || x["uri"] != nil {
+				return
+			}
+		case "thinking":
+			collectText(parts, x["thinking"])
+			return
+		}
 		if t, ok := x["text"].(string); ok && strings.TrimSpace(t) != "" {
 			*parts = append(*parts, t)
 			return
@@ -179,9 +199,13 @@ func (b ContentBlock) BashWorkdir() string {
 	}
 	var input struct {
 		Workdir string `json:"workdir"`
+		CWD     string `json:"cwd"`
 	}
 	if json.Unmarshal(b.Input, &input) != nil {
 		return ""
 	}
-	return input.Workdir
+	if input.Workdir != "" {
+		return input.Workdir
+	}
+	return input.CWD
 }

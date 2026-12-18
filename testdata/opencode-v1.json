@@ -1,0 +1,14 @@
+{
+  "info": {"id":"ses_v1","projectID":"local","slug":"quiet-day","version":"1.19.6","directory":"/work","title":"Read sample","time":{"created":1000,"updated":1190}},
+  "messages": [
+    {"info":{"id":"msg_1","sessionID":"ses_v1","role":"user","time":{"created":1020},"model":{"providerID":"local","modelID":"alpha"}},"parts":[
+      {"id":"prt_1","sessionID":"ses_v1","messageID":"msg_1","type":"text","text":"Read the sample"}
+    ]},
+    {"info":{"id":"msg_2","sessionID":"ses_v1","parentID":"msg_1","role":"assistant","modelID":"alpha","providerID":"local","time":{"created":1070,"completed":1090},"cost":0.01,"tokens":{"input":24,"output":6,"reasoning":3,"cache":{"read":11,"write":1},"total":45}},"parts":[
+      {"id":"prt_2","sessionID":"ses_v1","messageID":"msg_2","type":"tool","tool":"read","callID":"call_1","state":{"status":"error","input":{"filePath":"sample"},"error":"file does not exist","time":{"start":1071,"end":1081}}}
+    ]},
+    {"info":{"id":"msg_3","sessionID":"ses_v1","parentID":"msg_1","role":"assistant","modelID":"beta","providerID":"local","time":{"created":1100,"completed":1190},"tokens":{"input":25,"output":10,"reasoning":2,"cache":{"read":7,"write":0}}},"parts":[
+      {"id":"prt_3","sessionID":"ses_v1","messageID":"msg_3","type":"text","text":"File not found."}
+    ]}
+  ]
+}

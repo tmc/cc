@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/ccswarm"
 	"github.com/tmc/cc/ccusage"
+	"github.com/tmc/cc/internal/antigravityread"
 )
 
 func main() {
@@ -61,8 +63,14 @@ func run(ctx context.Context, args []string, baseOpts ccswarm.Options, stdout, s
 		return cmdList(ctx, rest, baseOpts, stdout, stderr)
 	case "show":
 		return cmdShow(ctx, rest, baseOpts, stdout, stderr)
+	case "models":
+		return cmdModels(ctx, rest, baseOpts, stdout, stderr)
 	case "board", "feed":
 		return cmdBoard(ctx, rest, baseOpts, stdout, stderr)
+	case "messages", "inbox":
+		return cmdMessages(ctx, rest, baseOpts, stdout, stderr)
+	case "activity":
+		return cmdActivity(ctx, rest, baseOpts, stdout, stderr)
 	case "work":
 		return cmdWork(ctx, rest, baseOpts, stdout, stderr)
 	case "search":
@@ -80,8 +88,11 @@ func printUsage(w io.Writer) {
 
 subcommands:
   list [-since 7d] [-backend all|antigravity|claude] [-dir DIR] [-json]
-  show <swarm> [-json]
-  board <swarm> [-since N] [-follow] [-json]   (alias: feed)
+  show <swarm> [-json]      JSON includes board activity and member inboxes
+  models <swarm> [-member NAME] [-json]   responses, model changes and errors
+  board <swarm> [-since N] [-mentions NAME] [-agent NAME] [-trace] [-follow] [-json]   (alias: feed)
+  messages <swarm> [-member NAME] [-kind KIND] [-full] [-json]   (alias: inbox)
+  activity <swarm> [-member NAME] [-json]   board, status, plan and direct sends
   work <swarm> [-json]
   search <query> [-since 7d] [-backend all|antigravity|claude] [-dir DIR] [-json]
   dot <swarm> [-json]`)
@@ -238,6 +249,9 @@ func cmdShow(ctx context.Context, args []string, baseOpts ccswarm.Options, stdou
 		return &exitError{code: 2, msg: "usage: ccswarm show <swarm> [-json]"}
 	}
 
+	baseOpts.Models = true
+	baseOpts.Activity = *asJSON
+	baseOpts.Inbox = *asJSON
 	s, err := ccswarm.Read(ctx, pos[0], baseOpts)
 	if err != nil {
 		return err
@@ -263,17 +277,28 @@ func cmdShow(ctx context.Context, args []string, baseOpts ccswarm.Options, stdou
 	if !s.UpdatedAt.IsZero() {
 		fmt.Fprintf(stdout, "Updated:     %s\n", s.UpdatedAt.Local().Format(time.RFC3339))
 	}
+	if s.Goal != "" {
+		fmt.Fprintf(stdout, "Goal:        %s\n", s.Goal)
+	}
 
+	if s.Backend == "antigravity" {
+		fmt.Fprintf(stdout, "Board:       %d posts, head #%d\n", len(s.Messages), s.BoardHead)
+	}
 	fmt.Fprintf(stdout, "\nMembers (%d):\n", len(s.Members))
 	if len(s.Members) > 0 {
 		tw := tabwriter.NewWriter(stdout, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "  NAME\tROLE\tSTATE\tMODEL\tREAD/POST")
+		fmt.Fprintln(tw, "  NAME\tROLE\tSTATE\tROSTER\tRESPONSES\tREAD/POST\tWAKE")
 		for _, m := range s.Members {
 			state := m.State
 			if m.Killed {
 				state = "killed"
 			} else if state == "" {
 				state = "-"
+			}
+			if (m.Liveness == "killed") != (state == "killed") && m.Liveness != "" {
+				// The runtime's subagent state disagrees with the roster,
+				// e.g. a RUNNING member whose conversation was killed.
+				state += "/" + m.Liveness
 			}
 			model := m.AppliedModel
 			if model == "" {
@@ -286,11 +311,41 @@ func cmdShow(ctx context.Context, args []string, baseOpts ccswarm.Options, stdou
 			if role == "" {
 				role = "-"
 			}
-			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%d/%d\n",
-				m.Name, role, state, model, m.LastReadSeq, m.LastPostSeq)
+			wake := m.WakeMode
+			if wake == "mentions" || wake == "anything" || wake == "all" {
+				wake += fmt.Sprintf(" after #%d", m.WaitSince)
+			}
+			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\t%d/%d\t%s\n",
+				m.Name, role, state, model, responseModels(m.ModelRuns, m.TraceError), m.LastReadSeq, m.LastPostSeq, wake)
 		}
 		if err := tw.Flush(); err != nil {
 			return err
+		}
+	}
+
+	if len(s.Subagents) > 0 {
+		fmt.Fprintf(stdout, "\nSubagents (%d)\n", len(s.Subagents))
+		for _, m := range s.Subagents {
+			fmt.Fprintf(stdout, "  %s (%s) %s %s\n", m.Name, m.SubagentType, m.ConversationID, responseModels(m.ModelRuns, m.TraceError))
+		}
+	}
+	if len(s.Threads) > 0 {
+		fmt.Fprintf(stdout, "\nThreads (%d):\n", len(s.Threads))
+		for _, t := range s.Threads {
+			label := t.Title
+			if t.ID != "" && t.ID != t.Title {
+				label = t.ID + ": " + t.Title
+			}
+			if t.Status != "" {
+				label += " [" + t.Status + "]"
+			}
+			fmt.Fprintf(stdout, "  %s\n", label)
+			if t.Goal != "" {
+				fmt.Fprintf(stdout, "    goal: %s\n", t.Goal)
+			}
+			if len(t.Members) > 0 {
+				fmt.Fprintf(stdout, "    members: %s\n", strings.Join(t.Members, ", "))
+			}
 		}
 	}
 
@@ -318,101 +373,84 @@ func cmdBoard(ctx context.Context, args []string, baseOpts ccswarm.Options, stdo
 	fs := flag.NewFlagSet("board", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var (
-		since  = fs.Int("since", 0, "show messages with seq > N")
-		follow = fs.Bool("follow", false, "follow board for new messages")
-		asJSON = fs.Bool("json", false, "output JSON (NDJSON when -follow is set)")
+		trace    = fs.Bool("trace", false, "match posts to transcript steps and response models")
+		since    = fs.Int("since", 0, "show messages with seq > N")
+		mentions = fs.String("mentions", "", "only posts mentioning this member or @all")
+		agent    = fs.String("agent", "", "only posts by this member")
+		follow   = fs.Bool("follow", false, "follow board for new messages")
+		asJSON   = fs.Bool("json", false, "output JSON (NDJSON when -follow is set)")
 	)
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return &exitError{code: 2}
 	}
 	if len(pos) != 1 {
-		return &exitError{code: 2, msg: "usage: ccswarm board <swarm> [-since N] [-follow] [-json]"}
+		return &exitError{code: 2, msg: "usage: ccswarm board <swarm> [-since N] [-mentions NAME] [-agent NAME] [-trace] [-follow] [-json]"}
 	}
 	target := pos[0]
 
-	s, err := ccswarm.Read(ctx, target, baseOpts)
+	opts := baseOpts
+	opts.Activity = *trace
+	s, err := ccswarm.Read(ctx, target, opts)
 	if err != nil {
 		return err
 	}
 
 	lastSeq := *since
-	initial := filterMessages(s.Messages, lastSeq)
-	if len(initial) > 0 {
-		lastSeq = initial[len(initial)-1].Seq
-	}
-
-	if !*follow {
-		if *asJSON {
-			if initial == nil {
-				initial = []ccswarm.Message{}
-			}
-			return writeJSON(stdout, initial)
-		}
-		for _, m := range initial {
-			printBoardMessage(stdout, m)
-		}
-		return nil
-	}
-
-	if *asJSON {
-		enc := json.NewEncoder(stdout)
-		for _, m := range initial {
-			if err := enc.Encode(m); err != nil {
-				return err
-			}
-		}
-		ticker := time.NewTicker(500 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-ticker.C:
-				s, err := ccswarm.Read(ctx, target, baseOpts)
-				if err != nil {
-					continue
-				}
-				for _, m := range filterMessages(s.Messages, lastSeq) {
-					if err := enc.Encode(m); err != nil {
-						return err
-					}
-					lastSeq = m.Seq
-				}
-			}
-		}
-	}
-
-	for _, m := range initial {
-		printBoardMessage(stdout, m)
-	}
+	want := strings.TrimPrefix(*mentions, "@")
+	enc := json.NewEncoder(stdout)
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
+	if s.Directory != "" {
+		target = s.Directory
+	}
 	for {
+		selected := make([]ccswarm.Message, 0)
+		for _, m := range s.Messages {
+			if m.Seq <= lastSeq {
+				continue
+			}
+			lastSeq = m.Seq
+			if *agent != "" && m.Agent != *agent {
+				continue
+			}
+			if want != "" && m.To != want && !slices.Contains(m.Mentions, want) && !slices.Contains(m.Mentions, "all") {
+				continue
+			}
+			switch {
+			case !*asJSON:
+				printBoardMessage(stdout, m)
+			case *follow:
+				if err := enc.Encode(m); err != nil {
+					return err
+				}
+			default:
+				selected = append(selected, m)
+			}
+		}
+		if !*follow {
+			if *asJSON {
+				return writeJSON(stdout, selected)
+			}
+			return nil
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			s, err := ccswarm.Read(ctx, target, baseOpts)
-			if err != nil {
+		}
+		next, err := ccswarm.Read(ctx, target, baseOpts)
+		if err == nil && *trace && next.Backend == "antigravity" {
+			// Do not replay every member transcript on an idle board.
+			if next.BoardHead <= lastSeq {
 				continue
 			}
-			for _, m := range filterMessages(s.Messages, lastSeq) {
-				printBoardMessage(stdout, m)
-				lastSeq = m.Seq
-			}
+			next, err = ccswarm.Read(ctx, target, opts)
+		}
+		if err == nil {
+			s = next
 		}
 	}
-}
-
-func filterMessages(msgs []ccswarm.Message, since int) []ccswarm.Message {
-	var out []ccswarm.Message
-	for _, m := range msgs {
-		if m.Seq > since {
-			out = append(out, m)
-		}
-	}
-	return out
 }
 
 func printBoardMessage(w io.Writer, m ccswarm.Message) {
@@ -423,6 +461,16 @@ func printBoardMessage(w io.Writer, m ccswarm.Message) {
 	meta := ""
 	if m.Kind != "" {
 		meta += " [" + m.Kind + "]"
+	}
+	if m.Step != nil {
+		meta += fmt.Sprintf(" [step %d", *m.Step)
+		if m.Model != "" {
+			meta += " " + m.Model
+		}
+		if m.MatchedBy == "text" {
+			meta += ", text match, no acknowledgment"
+		}
+		meta += "]"
 	}
 	if m.To != "" {
 		meta += " -> " + m.To
@@ -439,19 +487,24 @@ type workReport struct {
 }
 
 type memberWork struct {
-	Name         string         `json:"name"`
-	Role         string         `json:"role,omitempty"`
-	SessionPath  string         `json:"session_path,omitempty"`
-	Requests     int            `json:"requests"`
-	Input        int            `json:"input_tokens"`
-	CacheRead    int            `json:"cache_read_tokens"`
-	CacheCreate  int            `json:"cache_create_tokens"`
-	Output       int            `json:"output_tokens"`
-	TotalTokens  int            `json:"total_tokens"`
-	ToolCalls    int            `json:"tool_calls"`
-	Tools        map[string]int `json:"tools,omitempty"`
-	FilesWritten []string       `json:"files_written,omitempty"`
-	Error        string         `json:"error,omitempty"`
+	SubagentType   string             `json:"subagent_type,omitempty"`
+	ConversationID string             `json:"conversation_id,omitempty"`
+	ForkedFromID   string             `json:"forked_from_id,omitempty"`
+	InheritedSteps int                `json:"inherited_steps,omitempty"`
+	Name           string             `json:"name"`
+	Role           string             `json:"role,omitempty"`
+	SessionPath    string             `json:"session_path,omitempty"`
+	ModelRuns      []ccusage.ModelRun `json:"model_runs,omitempty"`
+	Requests       int                `json:"requests"`
+	Input          int                `json:"input_tokens"`
+	CacheRead      int                `json:"cache_read_tokens"`
+	CacheCreate    int                `json:"cache_create_tokens"`
+	Output         int                `json:"output_tokens"`
+	TotalTokens    int                `json:"total_tokens"`
+	ToolCalls      int                `json:"tool_calls"`
+	Tools          map[string]int     `json:"tools,omitempty"`
+	FilesWritten   []string           `json:"files_written,omitempty"`
+	Error          string             `json:"error,omitempty"`
 }
 
 type workTotals struct {
@@ -490,14 +543,19 @@ func cmdWork(ctx context.Context, args []string, baseOpts ccswarm.Options, stdou
 	}
 	uniqueFiles := make(map[string]bool)
 
-	for _, m := range s.Members {
+	for m := range s.Participants() {
 		mw := memberWork{
+			SubagentType: m.SubagentType, ConversationID: m.ConversationID,
 			Name:        m.Name,
 			Role:        m.Role,
 			SessionPath: m.SessionPath,
 		}
-		if m.SessionPath != "" {
-			entries, err := cc.ReadFile(ctx, m.SessionPath)
+		if m.TraceError != "" {
+			mw.Error = m.TraceError
+		} else if m.SessionPath == "" {
+			mw.Error = "no transcript"
+		} else {
+			entries, err := cc.ReadFile(ctx, antigravityread.SessionDir(m.SessionPath))
 			if err != nil {
 				mw.Error = err.Error()
 			} else {
@@ -505,14 +563,20 @@ func cmdWork(ctx context.Context, args []string, baseOpts ccswarm.Options, stdou
 				if agent == "unknown" || agent == "" {
 					agent = s.Backend
 				}
-				recs := ccusage.FromEntries(agent, entries)
-				mw.Requests = len(recs)
-				for _, r := range recs {
+				if s.Backend == "antigravity" && len(entries) > 0 {
+					n := len(entries)
+					mw.ForkedFromID = strings.TrimPrefix(entries[0].ForkedFromID, "ag-")
+					entries = cc.OwnEntries(entries)
+					mw.InheritedSteps = n - len(entries)
+				}
+				mw.ModelRuns = ccusage.ModelRuns(agent, entries)
+				for _, r := range mw.ModelRuns {
+					mw.Requests += r.Requests
 					mw.Input += r.Input
 					mw.CacheRead += r.CacheRead
 					mw.CacheCreate += r.CacheCreate
 					mw.Output += r.Output
-					mw.TotalTokens += r.Total()
+					mw.TotalTokens += r.TotalTokens
 				}
 				mw.Tools, mw.ToolCalls, mw.FilesWritten = analyzeEntries(entries)
 			}
@@ -542,11 +606,11 @@ func cmdWork(ctx context.Context, args []string, baseOpts ccswarm.Options, stdou
 	fmt.Fprintln(stdout)
 
 	tw := tabwriter.NewWriter(stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "MEMBER\tREQS\tINPUT\tCACHE_READ\tCACHE_NEW\tOUTPUT\tTOTAL\tTOOLS\tFILES")
+	fmt.Fprintln(tw, "MEMBER\tREQS\tINPUT\tCACHE_READ\tCACHE_NEW\tOUTPUT\tTOTAL\tTOOLS\tFILES\tRESPONSES")
 	for _, mw := range rep.Members {
-		fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
+		fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\n",
 			mw.Name, mw.Requests, mw.Input, mw.CacheRead, mw.CacheCreate,
-			mw.Output, mw.TotalTokens, mw.ToolCalls, len(mw.FilesWritten))
+			mw.Output, mw.TotalTokens, mw.ToolCalls, len(mw.FilesWritten), responseModels(mw.ModelRuns, mw.Error))
 	}
 	fmt.Fprintf(tw, "TOTAL\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
 		rep.Totals.Requests, rep.Totals.Input, rep.Totals.CacheRead, rep.Totals.CacheCreate,
@@ -594,7 +658,7 @@ func analyzeEntries(entries []cc.Entry) (tools map[string]int, totalCalls int, f
 	}
 
 	for _, e := range entries {
-		if e.Message == nil {
+		if e.Message == nil || e.Type == "api-request-blob" {
 			continue
 		}
 		for _, tu := range e.Message.ToolUses() {
@@ -603,13 +667,13 @@ func analyzeEntries(entries []cc.Entry) (tools map[string]int, totalCalls int, f
 				tools[tu.Name]++
 			}
 			if tu.Name == "apply_patch" {
-				for _, p := range cc.ApplyPatchPaths(extractPatchInput(tu.Input)) {
+				for _, p := range cc.ApplyPatchPaths(tu.PatchText()) {
 					addFile(p)
 				}
 				continue
 			}
 			if writeToolNames[tu.Name] {
-				if p := extractInputPath(tu.Input); p != "" {
+				if p := tu.InputPath(); p != "" {
 					addFile(p)
 				}
 			}
@@ -619,38 +683,6 @@ func analyzeEntries(entries []cc.Entry) (tools map[string]int, totalCalls int, f
 		tools = nil
 	}
 	return tools, totalCalls, files
-}
-
-func extractInputPath(input json.RawMessage) string {
-	if len(input) == 0 {
-		return ""
-	}
-	var m map[string]json.RawMessage
-	if json.Unmarshal(input, &m) != nil {
-		return ""
-	}
-	for _, key := range []string{"file_path", "filePath", "notebook_path", "TargetFile", "Path", "path"} {
-		if raw, ok := m[key]; ok {
-			var s string
-			if json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) != "" {
-				return s
-			}
-		}
-	}
-	return ""
-}
-
-func extractPatchInput(input json.RawMessage) string {
-	if len(input) == 0 {
-		return ""
-	}
-	var m struct {
-		Input string `json:"input"`
-	}
-	if json.Unmarshal(input, &m) == nil && m.Input != "" {
-		return m.Input
-	}
-	return string(input)
 }
 
 type searchHit struct {
@@ -708,7 +740,7 @@ func cmdSearch(ctx context.Context, args []string, baseOpts ccswarm.Options, std
 			containsFold(s.Title, qLower) ||
 			containsFold(s.Workspace, qLower)
 		if !metaMatch {
-			for _, m := range s.Members {
+			for m := range s.Participants() {
 				if containsFold(m.Name, qLower) || containsFold(m.Role, qLower) || containsFold(m.Model, qLower) {
 					metaMatch = true
 					break
@@ -796,6 +828,7 @@ func cmdDot(ctx context.Context, args []string, baseOpts ccswarm.Options, stdout
 		return &exitError{code: 2, msg: "usage: ccswarm dot <swarm> [-json]"}
 	}
 
+	baseOpts.Inbox = true
 	s, err := ccswarm.Read(ctx, pos[0], baseOpts)
 	if err != nil {
 		return err
@@ -823,8 +856,8 @@ func buildDot(s *ccswarm.Swarm) dotReport {
 	}
 
 	coordName := ""
-	for _, m := range s.Members {
-		addNode(m.Name, m)
+	for m := range s.Participants() {
+		addNode(m.Name, *m)
 		if m.Role == "coordinator" && coordName == "" {
 			coordName = m.Name
 		}
@@ -849,6 +882,9 @@ func buildDot(s *ccswarm.Swarm) dotReport {
 	edgeCounts := make(map[edgeKey]int)
 
 	if coordName != "" {
+		for _, m := range s.Subagents {
+			edgeCounts[edgeKey{coordName, m.Name, "subagent"}]++
+		}
 		for _, m := range s.Members {
 			if m.Name != coordName {
 				edgeCounts[edgeKey{coordName, m.Name, "member"}]++
@@ -870,13 +906,33 @@ func buildDot(s *ccswarm.Swarm) dotReport {
 				edgeCounts[edgeKey{msg.Agent, msg.To, "message"}]++
 			}
 		}
-		for _, target := range extractMentions(msg.Text, nodeSet) {
+		targets := msg.Mentions
+		if s.Backend != "antigravity" {
+			targets = extractMentions(msg.Text, nodeSet)
+		}
+		for _, target := range targets {
+			if _, ok := nodeSet[target]; !ok {
+				continue
+			}
 			if msg.Agent != "" && target != msg.Agent {
 				edgeCounts[edgeKey{msg.Agent, target, "mention"}]++
 			}
 		}
 	}
 
+	// An inbox copy is the evidence for a direct delivery. Board
+	// notifications and assignment copies are already represented above.
+	for _, d := range s.Inbox {
+		if d.Kind != "direct" || d.Undelivered || d.From == d.To {
+			continue
+		}
+		if _, ok := nodeSet[d.From]; !ok {
+			continue
+		}
+		if _, ok := nodeSet[d.To]; ok {
+			edgeCounts[edgeKey{d.From, d.To, "direct"}]++
+		}
+	}
 	sort.Strings(nodeOrder)
 	var edges []dotEdge
 	for k, c := range edgeCounts {
@@ -918,6 +974,8 @@ func buildDot(s *ccswarm.Swarm) dotReport {
 			fmt.Fprintf(&b, "  %q -> %q [style=dashed];\n", e.From, e.To)
 		case "message":
 			fmt.Fprintf(&b, "  %q -> %q [label=%q];\n", e.From, e.To, fmt.Sprintf("msg x%d", e.Count))
+		case "direct":
+			fmt.Fprintf(&b, "  %q -> %q [label=%q];\n", e.From, e.To, fmt.Sprintf("direct x%d", e.Count))
 		default:
 			fmt.Fprintf(&b, "  %q -> %q [label=%q];\n", e.From, e.To, fmt.Sprintf("@ x%d", e.Count))
 		}

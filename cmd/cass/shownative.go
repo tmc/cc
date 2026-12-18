@@ -49,7 +49,7 @@ func walkShowFile(ctx context.Context, f *os.File, first int, want func(int) boo
 		decode = func(_ int, raw []byte) (cc.Entry, error) {
 			return piread.DecodeRecord(raw)
 		}
-	case geminiread.IsSessionPath(path):
+	case geminiread.IsSessionPath(path) && filepath.Ext(path) == ".json":
 		return showGemini(ctx, f, first, want, visit)
 	case filepath.Ext(path) == ".jsonl" || filepath.Ext(path) == ".ndjson":
 		decode = decodeShowJSONL
@@ -83,6 +83,17 @@ func walkShowFile(ctx context.Context, f *os.File, first int, want func(int) boo
 		e, err := decode(seq, sc.Bytes())
 		if err != nil {
 			return fmt.Errorf("entry %d: %w", seq, err)
+		}
+		// Preserve the source label of a control record at its native ordinal.
+		if e.Type == "system" {
+			if e.Antigravity != nil {
+				e.Type = e.Antigravity.Type
+			} else if e.Source == "pi" && e.Subtype != "compact_boundary" {
+				var h struct{ Type string }
+				if json.Unmarshal(sc.Bytes(), &h) == nil && h.Type != "" {
+					e.Type = h.Type
+				}
+			}
 		}
 		if seq >= first && !visit(seq, []cc.Entry{e}) {
 			break
@@ -140,6 +151,11 @@ func showGemini(ctx context.Context, r io.Reader, first int, want func(int) bool
 			entries, err := geminiread.DecodeMessage(raw)
 			if err != nil {
 				return fmt.Errorf("entry %d: %w", seq, err)
+			}
+			for i := range entries {
+				if entries[i].Type == "system" {
+					entries[i].Type = entries[i].Subtype
+				}
 			}
 			if !visit(seq, entries) {
 				return nil

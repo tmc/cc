@@ -1,0 +1,11 @@
+{"type":"init","timestamp":"2026-12-16T10:00:00Z","session_id":"demo","model":"auto"}
+{"type":"message","timestamp":"2026-12-16T10:00:01Z","role":"user","content":"Read the color."}
+{"type":"tool_use","timestamp":"2026-12-16T10:00:02Z","tool_name":"read_file","tool_id":"call","parameters":{"file_path":"sample.txt"}}
+{"type":"tool_result","timestamp":"2026-12-16T10:00:03Z","tool_id":"call","status":"success","output":"blue"}
+{"type":"message","timestamp":"2026-12-16T10:00:04Z","role":"assistant","content":"The color is ","delta":true}
+{"type":"message","timestamp":"2026-12-16T10:00:05Z","role":"assistant","content":"blue.","delta":true}
+{"type":"result","timestamp":"2026-12-16T10:00:06Z","status":"success","stats":{"total_tokens":243,"input_tokens":223,"output_tokens":16,"cached":60,"input":163,"tool_calls":1,"models":{"flash":{"total_tokens":243,"input_tokens":223,"output_tokens":16,"cached":60,"input":163}}}}
+{"type":"init","timestamp":"2026-12-16T10:01:00Z","session_id":"demo","model":"pro"}
+{"type":"message","timestamp":"2026-12-16T10:01:01Z","role":"user","content":"Repeat."}
+{"type":"message","timestamp":"2026-12-16T10:01:02Z","role":"assistant","content":"Blue.","delta":true}
+{"type":"result","timestamp":"2026-12-16T10:01:03Z","status":"success","stats":{"total_tokens":123,"input_tokens":113,"output_tokens":8,"cached":30,"input":83,"models":{"pro":{"total_tokens":123,"input_tokens":113,"output_tokens":8,"cached":30,"input":83}}}}

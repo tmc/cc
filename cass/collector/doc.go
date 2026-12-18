@@ -7,11 +7,13 @@
 //
 //   - [ClaudeCode]: ~/.claude/projects/ JSONL session files
 //   - [Codex]: ~/.codex/sessions/ JSONL session files
-//   - [GeminiCLI]: ~/.gemini/tmp/<project>/chats/ session JSON files
+//   - [GeminiCLI]: ~/.gemini/tmp/<project>/chats/ chat snapshots and JSONL journals
 //   - [Cursor]: Cursor IDE workspace storage
 //   - [OpenClaw]: ~/.openclaw/agents/<agent>/sessions/ JSONL files
-//   - [OpenCode]: ~/.local/share/opencode/storage session data
-//   - [Antigravity]: ~/.gemini/antigravity/ session data
+//   - [OpenCode]: opencode.db and the storage tree under ~/.local/share/opencode
+//   - [Antigravity]: ~/.gemini/antigravity/ and ~/.gemini/antigravity-cli/
+//     session data; swarm coordinators and members are indexed as agent-team
+//     leads and members, with the swarm ID as the team name
 //   - [Pi]: ~/.pi/agent/sessions/ JSONL session files
 //   - [Seshi]: normalized sessions in a local seshi store
 //
@@ -21,7 +23,8 @@
 //
 //   - [ScanAgentDefs]: ~/.claude/agents/**/*.md agent definitions
 //   - [ScanJobs]: ~/.claude/jobs/<shortId>/state.json job records
-//   - [ScanTeamConfigs]: ~/.claude/teams/<name>/config.json team rosters
+//   - [ScanTeamConfigs]: ~/.claude/teams/<name>/config.json team rosters and
+//     Antigravity swarm rosters
 //
 // Extractors derive structured records from a session's parsed entries:
 //

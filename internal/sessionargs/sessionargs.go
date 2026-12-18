@@ -15,6 +15,7 @@ import (
 
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/ccpaths"
+	"github.com/tmc/cc/internal/opencoderead"
 )
 
 // Open returns a reader for each session file named in args, along with the
@@ -42,19 +43,50 @@ func Open(ctx context.Context, args []string, since string) ([]io.Reader, []io.C
 	if len(args) == 0 {
 		return []io.Reader{os.Stdin}, nil, nil
 	}
+	dbs := make(map[string]*os.File)
 	var readers []io.Reader
 	var closers []io.Closer
 	for _, path := range args {
-		f, err := os.Open(path)
+		file, id, _ := opencoderead.DatabasePath(path)
+		if f := dbs[file]; id != "" && f != nil {
+			readers = append(readers, selection{f, path})
+			continue
+		}
+		f, err := os.Open(file)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "warning: %s: %v\n", path, err)
 			continue
 		}
-		readers = append(readers, f)
+		if id != "" {
+			dbs[file] = f
+			readers = append(readers, selection{f, path})
+		} else {
+			readers = append(readers, f)
+		}
 		closers = append(closers, f)
 	}
 	if len(readers) == 0 {
 		return nil, nil, errors.New("no readable session files")
 	}
 	return readers, closers, nil
+}
+
+// A selection shares the underlying file with the other sessions in it.
+type selection struct {
+	io.Reader
+	path string
+}
+
+// ReadAll decodes one of Open's inputs, keeping the source path for
+// harnesses with companion files and database selectors.
+func ReadAll(ctx context.Context, r io.Reader) ([]cc.Entry, error) {
+	switch f := r.(type) {
+	case selection:
+		return cc.ReadFile(ctx, f.path)
+	case *os.File:
+		if f != os.Stdin {
+			return cc.ReadFile(ctx, f.Name())
+		}
+	}
+	return cc.ReadAll(ctx, r)
 }

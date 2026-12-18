@@ -180,11 +180,15 @@ func analyzeCharacteristics(files []string, pricingCfg pricingConfig) (*characte
 					agg.HasLoop = true
 				}
 			}
-			if e.Message == nil || e.Message.Role != "assistant" {
+			if e.Message == nil || e.Message.Role != "assistant" || e.Type == "api-request-blob" || e.IsVirtual || e.IsAPIErrorMessage {
 				continue
 			}
 			uses := e.Message.ToolUses()
-			tools[e.Message.ID] += len(uses)
+			id := e.Message.RequestID
+			if id == "" {
+				id = e.Message.ID
+			}
+			tools[id] += len(uses)
 			if e.Message.Usage == nil {
 				// A request the harness recorded no usage for. It carries no
 				// weight, but it happened, so it stays in the request and

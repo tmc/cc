@@ -1,0 +1,11 @@
+{"sessionId":"parent","projectHash":"p","kind":"main","startTime":"2026-12-16T10:00:00Z"}
+{"id":"u","type":"user","timestamp":"2026-12-16T10:00:01Z","content":[{"text":"Check the draft."}]}
+{"id":"a","type":"gemini","timestamp":"2026-12-16T10:00:02Z","content":"unfinished","model":"a","tokens":{"input":100}}
+{"id":"a","type":"gemini","timestamp":"2026-12-16T10:00:03Z","content":"draft","model":"b","tokens":{"input":12,"cached":5,"output":3,"thoughts":2,"tool":1,"total":18},"toolCalls":[{"id":"call","name":"review","agentId":"worker","args":{"path":"README.md"},"result":null,"status":"success"}]}
+{"id":"removed","type":"gemini","model":"discard","content":"remove"}
+{"id":"w","type":"warning","timestamp":"2026-12-16T10:00:04Z","content":"warning"}
+{"id":"later","type":"gemini","timestamp":"2026-12-16T10:00:06Z","model":"a","content":"complete"}
+{"$patch":{"id":"a","content":"reviewing","updates":[{"id":"a","toolCalls":[{"id":"call","result":[{"functionResponse":{"response":{"output":"passed"}}}]}]},{"id":"w","content":"check sources"}],"orderIds":["w","a","later"],"removeIds":["removed"]}}
+{"id":"bad","type":"gemini","content":"discarded","model":"c","tokens":{"input":51}}
+{"$rewindTo":"bad"}
+{"$set":{"summary":"Draft review","lastUpdated":"2026-12-16T10:00:07Z"}}

@@ -2,14 +2,13 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/tmc/cc.svg)](https://pkg.go.dev/github.com/tmc/cc)
 
-A Go toolkit for working with Claude Code and OpenAI Codex CLI session
-data. `cc` provides a small library for parsing session JSONL plus a
-collection of CLI tools for generating session IDs, formatting messages,
-replaying, searching, and indexing sessions across both agents.
+Use `cc` to read, search, and replay coding-agent sessions. The Go library
+and command-line tools read Claude Code, Codex, Gemini CLI, OpenCode, pi,
+and Antigravity CLI and desktop sessions.
 
 ## Quickstart
 
-The core tools compose as a Unix pipeline:
+The core tools compose in a Unix pipeline.
 
 ```sh
 # Create a session, format a message, replay it later.
@@ -24,18 +23,156 @@ creplay $SID
 go install github.com/tmc/cc/cmd/...@latest
 ```
 
-This installs every binary in `cmd/` (currently 27). To install just one:
+This installs every binary in `cmd/`. To install just one, use its package path.
 
 ```
 go install github.com/tmc/cc/cmd/ccfmt@latest
 ```
 
-## Streaming and NDJSON
+## Round-trip a trace
 
-The tools read and write NDJSON on stdin/stdout, one JSON object per
-line. They are designed for Unix pipes: no input buffering, no batching,
-output flushed per line. `cmsg`, `ccfmt`, `cccat`, and friends all
-operate as filters and compose with `tee`, `grep`, `jq`, and `xargs`.
+Use `cccat` or `ccfmt -format jsonl` to export one normalized `cc.Entry` per
+line. Both commands finish reading the session before writing entries so
+that a late usage record can complete an earlier response. Pass a file
+path to include information stored in adjacent files. Use `-subagents` with
+`ccfmt` to merge related workers into an export.
+
+```sh
+ccfmt -format jsonl "$trace" > entries.jsonl
+cccat < entries.jsonl > again.jsonl
+cmp entries.jsonl again.jsonl
+```
+
+This pipeline preserves normalized entries. The original files may
+contain extra records, prompts, tool inputs and outputs, and message
+bodies. Treat all exports as private.
+
+From a checkout, check the round trip and inspect a swarm with the
+included example.
+
+```sh
+go install ./cmd/... ./internal/cmd/ccroundtrip
+lead=testdata/antigravity-switch/brain/lead
+ccroundtrip -native -strict -swarm "$lead"
+ccswarm models "$lead" -member monitor
+ccswarm board "$lead" -trace -since 1
+ccswarm messages "$lead" -member audit -json
+ccswarm activity "$lead" -member monitor
+```
+
+`ccroundtrip` also accepts individual session paths and directories.
+`-strict` fails on incomplete tool references, malformed rows, missing
+step outputs, and conflicting Antigravity companions. An active session
+can have calls awaiting results. `-json` gives counts for each file and
+sets `native_verified` when the restored records also passed a second
+read. Use `-native` to require this check for every input.
+
+### Restoring native records
+
+For a saved session, use `cccat -keep-native` or
+`ccfmt -format jsonl -keep-native` with one file. This keeps original
+JSON records alongside the normalized entries, including folded
+Codex counters, superseded Gemini messages and compact Antigravity fields.
+Use `ccfmt -format native` on the unfiltered entries to restore the records.
+
+```sh
+ccroundtrip -native -strict -json "$trace"
+cccat -keep-native "$trace" > saved.jsonl
+ccfmt -format native saved.jsonl > restored.jsonl
+```
+
+Restoration replays `nativeRecords` or `data` in order. It ignores edits
+to the normalized fields. JSON whitespace and escaping may change.
+A Gemini snapshot or OpenCode session export produces one JSON document.
+A journal or event stream produces JSONL. Keep the sidecars and related
+files. For an Antigravity directory, `-keep-native` selects the primary
+log. Pass an explicit log path to save its particular encoding.
+
+The default JSONL output already retains the original records for pi
+sessions, OpenCode session exports and the following command outputs.
+
+| Harness | Command options |
+|---|---|
+| Claude Code | `-p --verbose --output-format stream-json` |
+| Codex | `exec --json` |
+| Gemini CLI | `--output-format stream-json` |
+| OpenCode | `run --format json` |
+| pi | `--mode json` |
+
+Codex and Gemini CLI can report usage only for a whole turn. In that case
+`ccstats -format json` marks the model run `aggregate` and leaves its
+request count at zero. Use the saved session for individual requests.
+
+### OpenCode
+
+Read a session export, a legacy `storage/session` file, or an OpenCode
+database. Set `id` to the full session ID, including `ses_`, to select one
+session. Database reads include committed changes in the write-ahead log
+and leave the source read-only.
+
+```sh
+ccsessions -harness opencode -since 7d
+db="${OPENCODE_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode}/opencode.db"
+ccroundtrip -strict "$db#$id"
+cccat "$db#$id" | ccfmt -format opencode > restored.json
+```
+
+You can also start with `opencode session export "$id"` (OpenCode 2)
+or `opencode export "$id"` (OpenCode 1). The `opencode` and `native`
+formats reconstruct one session from the records in an unfiltered JSONL
+export. Keep that JSON for fork metadata. OpenCode 2.5.1 rewrites the
+update time and omits the fork on import. A fork's copied prefix stays
+in the transcript and is excluded from usage. A child session has its
+own usage.
+
+`opencode run --format json` emits a stream of events. The same pipeline
+restores the events. A run stream can omit the user prompt and model.
+
+### Gemini CLI and pi
+
+For Gemini CLI, use a saved chat snapshot or a JSONL journal. The reader
+applies updates, patches, and rewinds before reporting messages and usage.
+Pass the parent chat file to `ccfmt -subagents` to include nested agents.
+`ccimport` writes a journal by default. Use `-out chat.json` for a snapshot.
+
+For pi, read the session JSONL or the output of `pi --mode json`.
+The normalized entries retain native records in `data`, including model
+changes, parent IDs, and branch summaries. The model history follows the
+responses even when a resume omits a model change record.
+
+### Antigravity and Claude Code teams
+
+For Antigravity, open a conversation directory to include steps saved
+only in the compact log. The reader adds them when the full log has a
+single ordered match and marks them `compact_only`. Open a transcript
+file for just its rows. Opening a numbered chunk reads the complete
+sequence in order. `ccroundtrip` compares available chunks byte for
+byte with each aggregate file.
+
+A roster records assignments. `ccswarm models` shows requests,
+acknowledgments, worker notices, errors, and actual responses separately.
+Use `-member` with a name or conversation ID to follow a worker. The step
+owner identifies the transcript to open. A coordinator's request and the
+worker's first response use independent step numbers.
+`ccswarm work -json` groups consecutive responses by model, including
+returns to an earlier model. A metered checkpoint without a model stays
+unattributed.
+
+`ccswarm board` reads saved posts. `-trace` links a post or assignment
+brief to its author's response and tool result. If the result is missing,
+a unique author and text match is marked `matched_by: text`. It leaves
+the result step and acknowledgment unset.
+`ccswarm activity` shows the head and sequences returned by each read.
+An empty result can have a nonzero head. `ccswarm messages` shows inbox
+deliveries, including direct messages, task updates, board notifications,
+subagent prompts, and worker errors. A delivery can point to the sender's
+tool result. The sending call and recipient's step are recorded separately.
+Ambiguous receipts list `candidate_steps` and leave `recipient_step` unset.
+
+`ccswarm show -json` lists roster members and additional agents invoked by
+the coordinator separately. Use `ccswarm messages "$lead" -kind invocation`
+to follow prompts to these agents. Claude Code teams use their saved team
+roster, task files, and member inboxes.
 
 ## Session IDs
 
@@ -52,11 +189,13 @@ stream over a session JSONL plus helpers for summarization and git
 worktree resolution:
 
 ```go
-entries, err := cc.ReadFile("session.jsonl")
-if err != nil { ... }
+entries, err := cc.ReadFile(ctx, "session.jsonl")
+if err != nil {
+    log.Fatal(err)
+}
 
 s := cc.Summarize("session.jsonl", entries)
-fmt.Println(s.Branch, s.GitCommonDir, s.DistinctCWDs)
+fmt.Println(s.SessionID, s.ModelHistory, s.DistinctCWDs)
 ```
 
 See the [pkg.go.dev reference](https://pkg.go.dev/github.com/tmc/cc) for
@@ -65,8 +204,11 @@ the full API.
 ## Subpackages
 
 - [`cc`](https://pkg.go.dev/github.com/tmc/cc) — core types and reader
-  for Claude Code / Codex session JSONL (Entry, Message, Reader,
-  Summarize, GitContext, subagent + task-notification parsers).
+  for native and normalized sessions.
+- [`ccusage`](https://pkg.go.dev/github.com/tmc/cc/ccusage) groups metered
+  requests and model runs.
+- [`ccswarm`](https://pkg.go.dev/github.com/tmc/cc/ccswarm) reads
+  Antigravity boards and Claude Code teams.
 - [`cass`](https://pkg.go.dev/github.com/tmc/cc/cass) — Coding Agent
   Session Search: a SQLite FTS5 index over sessions from multiple
   agents, with collectors, store, and a service layer.
@@ -78,7 +220,7 @@ the full API.
 | Command | Description |
 |---|---|
 | [`ccsessions`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccsessions) | List and summarize coding-agent sessions. |
-| [`ccfmt`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccfmt) | Format coding session transcripts (text or markdown). |
+| [`ccfmt`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccfmt) | Format transcripts, export JSON or JSONL, or group work by turn. |
 | [`creplay`](https://pkg.go.dev/github.com/tmc/cc/cmd/creplay) | Replay a coding-agent session in a terminal UI. |
 | [`cccat`](https://pkg.go.dev/github.com/tmc/cc/cmd/cccat) | Filter and display coding-agent session entries. |
 | [`cchistory`](https://pkg.go.dev/github.com/tmc/cc/cmd/cchistory) | Search through Claude Code session history. |
@@ -121,6 +263,7 @@ the full API.
 
 | Command | Description |
 |---|---|
+| [`ccswarm`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccswarm) | Inspect swarms, model changes, board posts, and inbox deliveries. |
 | [`ccteam`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccteam) | Manage Claude Code agent teams. |
 | [`ccagent`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccagent) | Inspect agent status and coordinate agents. |
 | [`ccspawn`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccspawn) | Spawn Claude Code agent processes in teammate mode. |

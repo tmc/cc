@@ -161,6 +161,9 @@ func readTranscript(ctx context.Context, config cass.ScanConfig, agent, path str
 	} else {
 		tr.parent, err = readSessionFile(ctx, config, path)
 		tr.nativeID = firstSessionID(tr.parent)
+		if agent == "gemini-cli" && len(tr.parent) > 0 {
+			tr.workspace = tr.parent[0].CWD
+		}
 	}
 	if err != nil {
 		return transcript{}, err

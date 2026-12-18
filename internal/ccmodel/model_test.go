@@ -175,3 +175,36 @@ func TestAttachmentRoundTripUnknownFields(t *testing.T) {
 		t.Fatalf("future = %#v, want enabled field", got["future"])
 	}
 }
+
+func TestToolUseResultRoundTrip(t *testing.T) {
+	for _, input := range []string{
+		`"denied"`, `""`, `[{"type":"text","text":"yes"}]`,
+		`{"type":{"release":"v1"},"title":"doc"}`, `{"filenames":[]}`,
+	} {
+		var r ToolUseResult
+		if err := json.Unmarshal([]byte(input), &r); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := json.Marshal(r); err != nil || string(got) != input {
+			t.Errorf("round trip of %s = %s, %v", input, got, err)
+		}
+	}
+}
+
+func TestContentBlockRoundTrip(t *testing.T) {
+	const input = `{"type":"tool_result","content":[{"type":"tool_reference","tool_name":"Read"}]}`
+	var block ContentBlock
+	if err := json.Unmarshal([]byte(input), &block); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := json.Marshal(block); err != nil || string(got) != input {
+		t.Fatalf("round trip = %s, %v", got, err)
+	}
+}
+
+func TestExtractAnyTextBlocks(t *testing.T) {
+	raw := json.RawMessage(`[{"type":"image","data":"base64","mimeType":"image/png"},{"type":"thinking","thinking":"plan","signature":"opaque"},{"type":"text","text":"hello"}]`)
+	if got := ExtractAnyText(raw); got != "plan\nhello" {
+		t.Errorf("text %q", got)
+	}
+}

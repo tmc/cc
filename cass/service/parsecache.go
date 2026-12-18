@@ -102,6 +102,12 @@ func (c *ParseCache) ParseFile(ctx context.Context, path string) ([]cc.Entry, er
 		return cc.ReadFile(ctx, path)
 	}
 
+	// An unchanged transcript can have new chunks, worker output or
+	// message parts. A stat of the main file cannot validate the cache.
+	harness := cc.Harness(path)
+	if harness == "antigravity" || harness == "opencode" {
+		return cc.ReadFile(ctx, path)
+	}
 	key := canonPath(path)
 	fi, statErr := os.Stat(path)
 	if statErr != nil {
@@ -129,7 +135,9 @@ func (c *ParseCache) ParseFile(ctx context.Context, path string) ([]cc.Entry, er
 	// the anchor re-check rejects a rewrite that grew past the old size but
 	// replaced the prefix bytes (a larger rewrite that coincidentally leaves a
 	// newline at offset-1).
-	if ok && size > prev.size && !mtime.Before(prev.mtime) && c.anchorMatches(path, prev) {
+	// Codex can revise the preceding assistant turn in a later usage
+	// event. A stateless suffix loses its model, session and fork state.
+	if ok && harness != "codex" && size > prev.size && !mtime.Before(prev.mtime) && c.anchorMatches(path, prev) {
 		tail, newOffset, partial, err := cc.ReadFileFrom(ctx, path, prev.offset)
 		if err == nil {
 			anchor := readAnchorAt(path, newOffset)

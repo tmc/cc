@@ -1,0 +1,10 @@
+{
+  "id": "brief",
+  "recipient": "worker",
+  "sender": "lead",
+  "timestamp": "2026-12-16T01:00:00Z",
+  "content": "You have just started. Your assignment (recorded on the board as #1 for @monitor):\n\nSend @audit [done] #1 when ready.",
+  "renderDetails": {
+    "messageTitle": "Message from @coordinator"
+  }
+}

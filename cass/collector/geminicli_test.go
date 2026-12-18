@@ -136,3 +136,17 @@ func TestGeminiParseSessionCountsToolOnlyTurn(t *testing.T) {
 		t.Fatalf("tool-only stats = %+v, usage = %+v", s.Stats, s.Usage)
 	}
 }
+
+func TestGeminiJournal(t *testing.T) {
+	path := "../../testdata/gemini-journal/chats/session-2026-12-16T10-00-parent.jsonl"
+	s, err := new(GeminiCLI).parseSession(t.Context(), cass.ScanConfig{}, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Metadata["native_session_id"] != "parent" || len(s.Usage) != 1 || s.Usage[0].Input != 8 || s.Usage[0].CacheRead != 5 || s.Usage[0].Output != 5 {
+		t.Errorf("usage: %+v", s.Usage)
+	}
+	if len(s.Subagents) != 1 || s.Subagents[0].Model != "b" || s.Subagents[0].TotalTokens != 18 || s.Subagents[0].ToolUseID != "call" {
+		t.Errorf("subagents: %+v", s.Subagents)
+	}
+}

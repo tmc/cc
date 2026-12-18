@@ -14,6 +14,7 @@ import (
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/cass"
 	"github.com/tmc/cc/ccpaths"
+	"github.com/tmc/cc/ccswarm"
 	"github.com/tmc/cc/ccusage"
 	"github.com/tmc/cc/internal/antigravityread"
 	"github.com/tmc/cc/internal/indexredact"
@@ -171,6 +172,7 @@ func (c *Antigravity) parseBrainSession(dir string) (cass.Session, error) {
 		return cass.Session{}, fmt.Errorf("empty session: %s", dir)
 	}
 
+	rawEntries = cc.OwnEntries(rawEntries)
 	entries, err := indexredact.Entries(rawEntries)
 	if err != nil {
 		return cass.Session{}, err
@@ -194,6 +196,7 @@ func (c *Antigravity) parseBrainSession(dir string) (cass.Session, error) {
 		messages = append(messages, cass.Message{
 			ID:        e.UUID,
 			Role:      e.Message.Role,
+			Model:     e.Message.Model,
 			Content:   text,
 			CreatedAt: e.Timestamp,
 		})
@@ -203,23 +206,41 @@ func (c *Antigravity) parseBrainSession(dir string) (cass.Session, error) {
 	// Override turns with our computed count to keep consistency
 	stats.Turns = turns
 
+	swarm, inSwarm := antigravityread.SwarmMembership(dir)
 	links := ExtractLinks(entries)
+	if inSwarm {
+		links = append(links, swarmTeamLinks(entries, swarm)...)
+	}
 	skills := ExtractSkills(entries, c.Name())
+	teamName, agentName, isTeamLead := ClassifyTeamRole(entries)
 
 	meta := map[string]any{
 		"brain_id": filepath.Base(dir),
+	}
+	if id := entries[0].ForkedFromID; id != "" {
+		meta["forked_from"] = id
 	}
 	if sum.Version != "" {
 		meta["version"] = sum.Version
 	}
 	if sum.Model != "" {
 		meta["model"] = sum.Model
+		meta["model_history"] = sum.ModelHistory
 	}
 	if len(links) > 0 {
 		meta["session_links"] = links
 	}
 
+	if runs := ccusage.ModelRuns(c.Name(), entries); len(runs) > 0 {
+		meta["model_runs"] = runs
+	}
 	meta["artifact_count"] = len(messages)
+	if inSwarm {
+		meta["swarm_id"] = swarm.SwarmID
+		meta["swarm_title"] = swarm.Title
+		meta["swarm_member"] = swarm.Name
+		meta["swarm_role"] = swarm.Role
+	}
 
 	// Preserve legacy artifacts list for compatibility with existing DB queries
 	var artifacts []map[string]string
@@ -250,6 +271,10 @@ func (c *Antigravity) parseBrainSession(dir string) (cass.Session, error) {
 	if len(subagents) > 0 {
 		stats.SubagentSpawns = len(subagents)
 	}
+	if inSwarm && swarm.Role == "coordinator" {
+		// Swarm spawns are counted as TeamMembersSpawned, not SubagentSpawns.
+		subagents = append(subagents, antigravitySwarmRuns(context.Background(), dir, id)...)
+	}
 
 	durationSecs := stats.DurationSecs
 	if durationSecs == 0 && !sum.FirstTime.IsZero() && !sum.LastTime.IsZero() {
@@ -259,6 +284,9 @@ func (c *Antigravity) parseBrainSession(dir string) (cass.Session, error) {
 
 	return cass.Session{
 		ID:          id,
+		TeamName:    teamName,
+		AgentName:   agentName,
+		IsTeamLead:  isTeamLead,
 		NativeID:    filepath.Base(dir),
 		Agent:       c.Name(),
 		Title:       antigravityTitle(entries, dir),
@@ -315,7 +343,7 @@ func extractAntigravitySubagentRuns(ctx context.Context, sessionDir string, pare
 					spec = specs[i]
 				}
 				sourcePath := antigravityFilePath(child.LogAbsoluteURI)
-				entries, err := cc.ReadFile(ctx, sourcePath)
+				entries, err := cc.ReadFile(ctx, antigravityread.SessionDir(sourcePath))
 				if err != nil {
 					continue
 				}
@@ -457,4 +485,74 @@ func antigravityTitle(entries []cc.Entry, dir string) string {
 		}
 	}
 	return filepath.Base(dir)
+}
+
+// swarmTeamLinks returns the team links of a swarm member's session,
+// keeping only board mentions that name a roster member.
+func swarmTeamLinks(entries []cc.Entry, swarm antigravityread.SwarmMember) []cass.SessionLink {
+	known := map[string]bool{"team-lead": true}
+	for _, name := range swarm.Members {
+		if name != "coordinator" {
+			known[name] = true
+		}
+	}
+	var links []cass.SessionLink
+	for _, l := range ExtractTeamLinks(entries) {
+		// Board posts use names. Direct sends use conversation IDs.
+		if name := swarm.Names[l.TargetSession]; name != "" {
+			l.TargetSession = name
+			if name == "coordinator" {
+				l.TargetSession = "team-lead"
+			}
+		}
+		if l.Action == "team-message" && !known[l.TargetSession] {
+			continue
+		}
+		links = append(links, l)
+	}
+	return links
+}
+
+// antigravitySwarmRuns returns a subagent run for each worker of the swarm
+// coordinated from coordinatorDir, so a coordinator's session lists its
+// members the way it lists invoke_subagent children.
+func antigravitySwarmRuns(ctx context.Context, coordinatorDir, parentID string) []cass.SubagentRun {
+	sw, err := ccswarm.Read(ctx, coordinatorDir, ccswarm.Options{Backend: "antigravity"})
+	if err != nil {
+		return nil
+	}
+	var runs []cass.SubagentRun
+	for _, m := range sw.Members {
+		if m.Role == "coordinator" || m.SessionPath == "" {
+			continue
+		}
+		entries, err := cc.ReadFile(ctx, antigravityread.SessionDir(m.SessionPath))
+		if err != nil {
+			continue
+		}
+		entries = cc.OwnEntries(entries)
+		desc := m.Name
+		if m.Task != "" {
+			desc += ": " + m.Task
+		}
+		workspace, _, _ := strings.Cut(m.Workspace, ",")
+		if workspace = strings.TrimSpace(workspace); workspace == "" {
+			workspace = sw.Workspace
+		}
+		run := cass.SubagentRun{
+			AgentID:         m.ConversationID,
+			ParentSessionID: parentID,
+			Workspace:       workspace,
+			AgentType:       "swarm-" + m.Role,
+			Description:     desc,
+			Model:           m.Model,
+			Status:          "unknown",
+			SourcePath:      m.SessionPath,
+			EntryCount:      len(entries),
+		}
+		populateRunFromEntries(&run, entries)
+		runs = append(runs, run)
+	}
+	sort.Slice(runs, func(i, j int) bool { return runs[i].StartedAt.Before(runs[j].StartedAt) })
+	return runs
 }

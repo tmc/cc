@@ -193,7 +193,15 @@ func runFull(since time.Duration) error {
 			if s.Slug != "" {
 				fmt.Printf("  [%s]", s.Slug)
 			}
-			if s.Model != "" {
+			switch {
+			case s.AgentName != "":
+				fmt.Printf("  agent:%s", s.AgentName)
+			case s.TeamName != "":
+				fmt.Printf("  team-lead")
+			}
+			if len(s.ModelHistory) > 1 {
+				fmt.Printf("  %s", strings.Join(s.ModelHistory, " → "))
+			} else if s.Model != "" {
 				fmt.Printf("  %s", s.Model)
 			}
 			fmt.Println()

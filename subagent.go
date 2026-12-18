@@ -118,6 +118,8 @@ var errNotTaskNotification = fmt.Errorf("not a task notification")
 // SubagentMeta is the parsed content of agent-<agentId>.meta.json,
 // the sidecar Claude Code writes next to each subagent JSONL.
 type SubagentMeta struct {
+	Name        string `json:"name,omitempty"`
+	TeamName    string `json:"teamName,omitempty"`
 	AgentType   string `json:"agentType,omitempty"`
 	Description string `json:"description,omitempty"`
 	IsBuiltIn   bool   `json:"isBuiltIn,omitempty"`

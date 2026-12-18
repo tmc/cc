@@ -1,0 +1,23 @@
+{
+  "members": {
+    "coordinator": {
+      "conversation_id": "lead",
+      "role": "coordinator",
+      "model": "a"
+    },
+    "monitor": {
+      "conversation_id": "worker",
+      "role": "worker",
+      "model": "a",
+      "applied_model": "a",
+      "desired_model": "a"
+    },
+    "audit": {
+      "conversation_id": "review",
+      "role": "worker",
+      "model": "a",
+      "desired_model": "b",
+      "applied_model": "b"
+    }
+  }
+}

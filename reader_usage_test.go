@@ -241,3 +241,98 @@ func TestCodexTurnContextModel(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexUsageRecord(t *testing.T) {
+	raw, err := os.ReadFile("testdata/codex-usage-record.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamed, whole := readBoth(t, strings.TrimSpace(string(raw)))
+	for _, entries := range [][]Entry{streamed, whole} {
+		s := Summarize("", entries)
+		if strings.Join(s.ModelHistory, ",") != "one,two" || s.Model != "two" || s.AsstMessages != 2 || s.UserMessages != 0 {
+			t.Fatalf("summary = %+v", s)
+		}
+		var usage, limits, peer int
+		for _, e := range entries {
+			switch e.Subtype {
+			case "agent_message":
+				peer++
+				if !strings.Contains(e.Content, "review complete") || !strings.Contains(string(e.Data), "/root/peer") {
+					t.Errorf("lost peer message: %+v", e)
+				}
+			case "token_usage_record":
+				usage++
+				if e.TurnModel == "" || e.RequestID == "" || len(e.Data) == 0 {
+					t.Errorf("lost usage metadata: %+v", e)
+				}
+				if (e.Usage != nil) != (e.RequestID == "resp-2") {
+					t.Errorf("usage for %s = %+v", e.RequestID, e.Usage)
+				}
+			case "token_count":
+				if e.RateLimits != nil {
+					limits++
+				}
+				if e.Usage != nil {
+					t.Error("billed repeated counter")
+				}
+			}
+			if e.UUID == "call_1" && e.Type == "assistant" && (e.Message.ID != "call_1" || e.Message.RequestID != "resp-1" || e.Message.Usage == nil) {
+				t.Errorf("tool identity or usage lost: %+v", e.Message)
+			}
+		}
+		if usage != 3 || limits != 1 || peer != 1 {
+			t.Fatalf("usage %d, limits %d, peers %d", usage, limits, peer)
+		}
+	}
+}
+
+func TestCodexNewSessionResetsModelAndCounter(t *testing.T) {
+	_, entries := readBoth(t, `{"type":"turn_context","payload":{"model":"a"}}`+"\n"+codexAssistant+"\n"+`{"type":"session_meta","payload":{"id":"other"}}`+"\n"+tokenCount("2026-12-16T12:00:00Z", 4, 2, 1, 4, 2, 1)+"\n"+codexAssistant+"\n")
+	if len(entries) != 5 || entries[1].Message.Usage != nil || entries[3].Usage == nil || entries[4].Message.Model != "" {
+		t.Fatalf("carried turn state across session boundary: %+v", entries)
+	}
+}
+
+func TestCodexSavedCounter(t *testing.T) {
+	// A compacted thread can start with a snapshot followed by a copy
+	// of the previous request's counter, before any new assistant item.
+	const log = `{"type":"session_meta","payload":{"id":"child","session_id":"root","parent_thread_id":"parent","thread_source":"guardian_review","source":{"subagent":{"other":"guardian"}}}}
+{"type":"compacted","payload":{"window_id":"w2","latest_token_usage_record":{"usage":{"input_tokens":30,"output_tokens":4},"thread_token_usage":{"input_tokens":100,"output_tokens":25,"cached_input_tokens":20}}}}
+{"type":"turn_context","payload":{"model":"a"}}
+`
+	repeat := tokenCount("2026-12-12T10:00:00Z", 30, 0, 4, 100, 20, 25)
+	input := log + repeat + "\n" + codexAssistant + "\n" + `{"type":"token_usage_record","payload":{"response_id":"r","usage":{"input_tokens":30,"output_tokens":4}}}`
+	es, err := ReadAll(t.Context(), strings.NewReader(input))
+	if err != nil || len(es) != 5 {
+		t.Fatalf("got %d entries: %v", len(es), err)
+	}
+	if e := es[0]; e.SessionID != "child" || e.RootSessionID != "root" || e.ParentThreadID != "parent" || e.ThreadSource != "guardian_review" {
+		t.Errorf("session linkage = %+v", e)
+	}
+	if e := es[1]; e.Subtype != "compact_boundary" || e.UUID != "w2" || e.Usage != nil || e.UsageTotal == nil || e.UsageTotal.InputTokens != 100 {
+		t.Errorf("snapshot = %+v", e)
+	}
+	if m := es[3].Message; m == nil || m.Model != "a" || m.RequestID != "r" || m.Usage == nil || m.Usage.InputTokens != 30 {
+		t.Errorf("new request = %+v", m)
+	}
+}
+
+func TestCodexRealtimeAndSettings(t *testing.T) {
+	const log = `{"type":"realtime_item","payload":{"type":"transcript_segment","role":"user","id":"first","text":"hello"}}
+{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"requested"}}}
+{"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"high"}}}
+{"type":"event_msg","payload":{"type":"raw_response_completed","token_usage":{"input_tokens":30},"guardian":{}}}`
+	es, err := ReadAll(t.Context(), strings.NewReader(log))
+	if err != nil || len(es) != 4 {
+		t.Fatalf("read %d entries: %v", len(es), err)
+	}
+	for i, typ := range []string{"transcript_segment", "thread_settings_applied", "configuration_update", "raw_response_completed"} {
+		if e := es[i]; e.Subtype != typ || !e.IsMeta || len(e.Data) == 0 || e.Usage != nil {
+			t.Errorf("record %d = %+v", i, e)
+		}
+	}
+	if es[0].Content != "hello" || es[1].TurnModel != "requested" || Summarize("", es).Model != "" {
+		t.Error("metadata should retain realtime text and requested model without creating a response")
+	}
+}

@@ -964,6 +964,29 @@ func TestHomeQuote(t *testing.T) {
 	}
 }
 
+func TestSortIndexMatchesExactSession(t *testing.T) {
+	old := *sortFlag
+	defer func() { *sortFlag = old }()
+	for _, tt := range []struct {
+		query, order, want string
+	}{
+		{"ses_parent", "relevance", "ses_parent"},
+		{"SES_PARENT", "relevance", "ses_parent"},
+		{"/db/opencode.db#ses_parent", "relevance", "ses_parent"},
+		{"ses_parent", "recency", "ses_fork"},
+	} {
+		*sortFlag = tt.order
+		matches := []cc.IndexEntry{
+			{SessionID: "ses_fork", FullPath: "/db/opencode.db#ses_fork", Modified: "2026-07-02T00:00:00Z", Summary: "ses_parent /db/opencode.db#ses_parent"},
+			{SessionID: "ses_parent", FullPath: "/db/opencode.db#ses_parent", Modified: "2026-07-01T00:00:00Z"},
+		}
+		sortIndexMatches(tt.query, matches, "")
+		if got := matches[0].SessionID; got != tt.want {
+			t.Errorf("query %q, sort %s: first = %q, want %q", tt.query, tt.order, got, tt.want)
+		}
+	}
+}
+
 func TestSortIndexMatchesRecency(t *testing.T) {
 	old := *sortFlag
 	*sortFlag = "recency"

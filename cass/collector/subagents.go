@@ -11,6 +11,7 @@ import (
 
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/cass"
+	"github.com/tmc/cc/ccusage"
 )
 
 // agentFilePrefix is the leading filename component for subagent JSONLs.
@@ -117,18 +118,19 @@ func extractSubagentRuns(ctx context.Context, sessionPath string, parentEntries 
 	return runs
 }
 
-// populateRunFromEntries fills StartedAt, EndedAt, and Model from the
-// subagent's own JSONL entries.
+// An observed response takes precedence over a requested model at spawn.
 func populateRunFromEntries(run *cass.SubagentRun, entries []cc.Entry) {
-	for _, e := range entries {
-		if !e.Timestamp.IsZero() {
-			if run.StartedAt.IsZero() {
-				run.StartedAt = e.Timestamp
-			}
-			run.EndedAt = e.Timestamp
-		}
-		if run.Model == "" && !e.IsVirtual && e.Message != nil && e.Message.Model != "" {
-			run.Model = e.Message.Model
+	sum := cc.Summarize(run.SourcePath, entries)
+	run.StartedAt = sum.FirstTime
+	run.EndedAt = sum.LastTime
+	if sum.Model != "" {
+		run.Model = sum.Model
+		run.ModelHistory = sum.ModelHistory
+	}
+	if len(entries) > 0 && (entries[0].Source == "antigravity" || entries[0].Source == "gemini") {
+		run.ToolUses = sum.ToolUses
+		for _, r := range ccusage.FromEntries(entries[0].Source, entries) {
+			run.TotalTokens += r.Total()
 		}
 	}
 }

@@ -291,6 +291,11 @@ func TestRunRequestsNoRequestsMessage(t *testing.T) {
 }
 
 func TestRunIndexJSONUsesApiRequestsKey(t *testing.T) {
+	// The index command also discovers teams, jobs and artifacts.
+	t.Setenv("HOME", t.TempDir())
+	for _, key := range []string{"CLAUDE_HOME", "GEMINI_HOME", "ANTIGRAVITY_HOME"} {
+		t.Setenv(key, "")
+	}
 	ctx := context.Background()
 	svc, err := service.New(service.Config{
 		DBPath: filepath.Join(t.TempDir(), "index.db"),

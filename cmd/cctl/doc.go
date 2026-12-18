@@ -20,13 +20,25 @@
 //	config,  c   → ccconfig    Manage configuration.
 //	loc,     l   → ccloc       Show agent cache location.
 //	sessions,ss  → ccsessions  List recent sessions.
+//	browse       → ccbrowse    Browse sessions in a read-only TUI.
+//	render       → ccrender    Render a session transcript in the pager.
+//	resume       → ccresume    Find and resume a recent session.
+//	fmt          → ccfmt       Format session transcripts.
 //	cat          → cccat       Filter and display session entries.
 //	stats        → ccstats     Report token usage and tool counts.
 //	tool         → cctool      Extract tool-use details.
 //	files        → ccfiles     Extract file operations.
 //	diff         → ccdiff      Show file changes from sessions.
+//	distill      → ccdistill   Turn session histories into SFT records.
 //	time         → cctime      Show event timeline.
-//	err          → ccerr       Find errors.
+//	capture      → cccapture   Capture API traffic.
+//	export       → ccexport    Export session records.
+//	redact       → ccredact    Redact transcripts.
+//	err          → ccerr       Find errors and retries.
+//	hooks        → cchooks     Report coding-agent hook configuration.
+//	import       → ccimport    Convert Claude Code sessions to Gemini format.
+//	peer         → ccpeer      Exchange messages between Claude Code sessions.
+//	swarm        → ccswarm     Inspect multi-agent swarms and teams.
 //	team,    t   → ccteam      Manage agent teams.
 //	spawn,   sp  → ccspawn     Spawn agents in teammate mode.
 //	inbox,   in  → ccinbox     Read and write inbox messages.

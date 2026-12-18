@@ -253,8 +253,11 @@ func TestMCPCodexNudge(t *testing.T) {
 	sockDir := shortDir(t)
 	t.Setenv("CCPEER_MAILBOX_ROOT", t.TempDir())
 	bin := t.TempDir()
-	argsFile := filepath.Join(bin, "args")
-	fake := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done >> " + argsFile + "\n"
+	argsFile := filepath.Join(bin, "codex.args")
+	// Publish all the arguments before the test can read any of them.
+	fake := `#!/bin/sh
+printf '%s\n' "$@" >"$0.tmp" && mv "$0.tmp" "$0.args"
+`
 	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(fake), 0o755); err != nil {
 		t.Fatal(err)
 	}

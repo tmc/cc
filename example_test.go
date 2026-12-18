@@ -174,3 +174,62 @@ func exampleCacheHome() func() {
 	}
 	return restore
 }
+
+func ExampleContentBlock_InputPath() {
+	b := cc.ContentBlock{Name: "View", Input: []byte(`{"Path":"main.go","StartLine":1}`)}
+	fmt.Println(b.InputPath())
+	// Output: main.go
+}
+
+func ExampleContentBlock_WriteContent() {
+	b := cc.ContentBlock{Name: "Write", Input: []byte(`{"Path":"a.go","Content":"package a"}`)}
+	fmt.Println(b.InputPath(), b.WriteContent())
+	// Output: a.go package a
+}
+
+func ExampleTextEdit() {
+	edit := cc.TextEdit{Old: "first", New: "second"}
+	fmt.Println(strings.Replace("first line", edit.Old, edit.New, 1))
+	// Output: second line
+}
+
+func ExampleContentBlock_TextEdits() {
+	b := cc.ContentBlock{Name: "Edit", Input: []byte(`{"Edits":[{"Target":"one","Replacement":"two"},{"Target":"a","Replacement":"b"}]}`)}
+	for _, e := range b.TextEdits() {
+		fmt.Println(e.Old, "->", e.New)
+	}
+	// Output:
+	// one -> two
+	// a -> b
+}
+
+func ExampleAntigravityStep() {
+	entries, err := cc.ReadAll(context.Background(), strings.NewReader(`{"step_index":42,"type":"PLANNER_RESPONSE","model":"b","status":"DONE"}`))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	step := entries[0].Antigravity
+	fmt.Println(step.StepIndex, step.Status, entries[0].Message.Model)
+	// Output: 42 DONE b
+}
+
+func ExampleContentBlock_PatchText() {
+	b := cc.ContentBlock{Name: "apply_patch", Input: []byte(`{"input":"*** Update File: a.go\n"}`)}
+	fmt.Println(cc.ApplyPatchPaths(b.PatchText()))
+	// Output: [a.go]
+}
+
+func ExampleOwnEntries() {
+	entries := []cc.Entry{
+		{SessionID: "worker", Subtype: "session_meta"},
+		{SessionID: "parent", Inherited: true},
+		{SessionID: "worker", Type: "assistant"},
+	}
+	for _, e := range cc.OwnEntries(entries) {
+		fmt.Println(e.SessionID)
+	}
+	// Output:
+	// worker
+	// worker
+}

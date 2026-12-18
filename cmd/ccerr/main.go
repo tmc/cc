@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"slices"
 	"strings"
@@ -52,7 +51,7 @@ func run() error {
 
 	var errs []ErrRecord
 	for _, r := range readers {
-		entries, err := entriesFromReader(r)
+		entries, err := sessionargs.ReadAll(context.Background(), r)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 			continue
@@ -101,7 +100,7 @@ func findErrors(entries []cc.Entry) []ErrRecord {
 	tools := make(map[string]string)
 	var sessionID, ts string
 	for _, e := range entries {
-		if nativeControl(e) {
+		if e.Type == "api-request-blob" || nativeControl(e) {
 			continue
 		}
 		if e.SessionID != "" {
@@ -121,16 +120,21 @@ func findErrors(entries []cc.Entry) []ErrRecord {
 					}
 				}
 			}
-			if e.IsAPIErrorMessage {
-				msg := e.Content
-				if e.Message != nil {
-					msg = e.Message.TextContent()
-				}
-				found = append(found, ErrRecord{Kind: "api-error", Message: truncate(msg, 200)})
-			}
 		case "user":
 			found = userErrors(e, tools)
 		}
+		// Check for API errors.
+		if e.IsAPIErrorMessage || e.Type == "system" && e.Subtype == "error" {
+			text := e.Content
+			if text == "" && e.Message != nil {
+				text = e.Message.TextContent()
+			}
+			if text == "" && e.Antigravity != nil {
+				text = e.Antigravity.Error
+			}
+			found = append(found, ErrRecord{Kind: "api-error", Message: truncate(text, 200)})
+		}
+
 		for i := range found {
 			found[i].SessionID = sessionID
 			found[i].Time = ts
@@ -219,16 +223,4 @@ func truncate(s string, n int) string {
 		return s[:n] + "..."
 	}
 	return s
-}
-
-func entriesFromReader(r io.Reader) ([]cc.Entry, error) {
-	if f, ok := r.(*os.File); ok && f != os.Stdin {
-		return cc.ReadFile(context.Background(), f.Name())
-	}
-	rd := cc.NewReader(context.Background(), r)
-	var entries []cc.Entry
-	for rd.Next() {
-		entries = append(entries, rd.Entry())
-	}
-	return entries, rd.Err()
 }

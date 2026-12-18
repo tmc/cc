@@ -13,9 +13,8 @@ import (
 	"github.com/tmc/cc/internal/indexredact"
 )
 
-// TestSessionCacheVersions loads a cache file written before records carried a
-// version and checks that the Claude summary in it is rebuilt while the
-// antigravity summary and index entry are reused.
+// TestSessionCacheVersions checks that a stale Claude summary is rebuilt
+// while current Antigravity records are reused.
 func TestSessionCacheVersions(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("CC_INDEX_REDACT", "false") // preserve records written by the pre-redaction cache
@@ -55,7 +54,7 @@ func TestSessionCacheVersions(t *testing.T) {
 		}
 		return fmt.Sprintf("%s:%d:%d;", filepath.Base(path), info.Size(), info.ModTime().UnixNano())
 	}
-	claudeStamp, brainStamp := oldStamp(claude), oldStamp(transcript)
+	claudeStamp, brainStamp := oldStamp(claude), oldStamp(transcript)+"v1;"
 	now := time.Now().Format(time.RFC3339Nano)
 	old, err := json.Marshal(map[string]any{
 		"entries": map[string]any{
@@ -117,8 +116,8 @@ func TestSessionCacheVersions(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if s := got.Summaries[indexredact.SourceKey(claude)].Stamp; s != cacheStamp(claudeStamp+"v1;") {
-		t.Errorf("claude summary stamp = %q, want %q", s, cacheStamp(claudeStamp+"v1;"))
+	if s := got.Summaries[indexredact.SourceKey(claude)].Stamp; s != cacheStamp(claudeStamp+"v2;") {
+		t.Errorf("claude summary stamp = %q, want %q", s, cacheStamp(claudeStamp+"v2;"))
 	}
 	if s := got.Summaries[indexredact.SourceKey(brain)].Stamp; s != cacheStamp(brainStamp) {
 		t.Errorf("antigravity summary stamp = %q, want unchanged %q", s, cacheStamp(brainStamp))

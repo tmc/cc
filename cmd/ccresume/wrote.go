@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -30,7 +29,7 @@ func filesWrittenBy(entries []cc.Entry) []string {
 		out = append(out, p)
 	}
 	for _, e := range entries {
-		if e.Message == nil {
+		if e.Message == nil || e.Type == "api-request-blob" {
 			continue
 		}
 		for _, tu := range e.Message.ToolUses() {
@@ -44,9 +43,7 @@ func filesWrittenBy(entries []cc.Entry) []string {
 
 // writeToolNames are the tool names, across harnesses, whose input names a file
 // the session wrote. Claude and opencode normalize to Write/Edit/MultiEdit/
-// NotebookEdit; Antigravity normalizes write_to_file/replace_file_content to
-// Write but leaves multi_replace_file_content and the raw names unmapped, so both
-// forms are listed. The path is read from whichever input key the harness uses.
+// NotebookEdit. Include the raw names as well as the normalized ones.
 var writeToolNames = map[string]bool{
 	"Write":                      true,
 	"Edit":                       true,
@@ -65,10 +62,10 @@ func writtenPathsForTool(tu cc.ContentBlock) []string {
 	// its own tool or embedded in a shell heredoc; handle both by scanning any
 	// input and the Bash command for the patch markers.
 	if tu.Name == "apply_patch" {
-		return cc.ApplyPatchPaths(patchText(tu.Input))
+		return cc.ApplyPatchPaths(tu.PatchText())
 	}
 	if writeToolNames[tu.Name] {
-		if p := firstInputPath(tu.Input); p != "" {
+		if p := tu.InputPath(); p != "" {
 			return []string{p}
 		}
 		return nil
@@ -78,7 +75,7 @@ func writtenPathsForTool(tu cc.ContentBlock) []string {
 	// apply_patch bodies as escaped text; normalize the escaping and scan the
 	// whole text for both shell writes and patch markers.
 	if strings.EqualFold(tu.Name, "exec") || strings.EqualFold(tu.Name, "exec_command") {
-		text := strings.ReplaceAll(patchText(tu.Input), `\n`, "\n")
+		text := strings.ReplaceAll(tu.PatchText(), `\n`, "\n")
 		return append(bashWrittenFiles(text), cc.ApplyPatchPaths(text)...)
 	}
 	if cmd := tu.BashCommand(); cmd != "" {
@@ -88,48 +85,6 @@ func writtenPathsForTool(tu cc.ContentBlock) []string {
 		return paths
 	}
 	return nil
-}
-
-// firstInputPath returns the first non-empty file-path field in a tool input,
-// checking every key harnesses use: file_path (Claude), filePath (opencode),
-// notebook_path (Claude notebooks), TargetFile (Antigravity), and a bare path.
-func firstInputPath(input json.RawMessage) string {
-	if len(input) == 0 {
-		return ""
-	}
-	var m map[string]json.RawMessage
-	if json.Unmarshal(input, &m) != nil {
-		return ""
-	}
-	for _, key := range []string{"file_path", "filePath", "notebook_path", "TargetFile", "Path", "path"} {
-		if raw, ok := m[key]; ok {
-			var s string
-			if json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) != "" {
-				return s
-			}
-		}
-	}
-	return ""
-}
-
-// patchText extracts the patch body from a codex apply_patch input. The reader
-// wraps the raw patch string as {"input": "<patch>"}; fall back to treating the
-// whole input as the patch when that shape is absent.
-func patchText(input json.RawMessage) string {
-	if len(input) == 0 {
-		return ""
-	}
-	var wrapped struct {
-		Input string `json:"input"`
-	}
-	if json.Unmarshal(input, &wrapped) == nil && wrapped.Input != "" {
-		return wrapped.Input
-	}
-	var s string
-	if json.Unmarshal(input, &s) == nil {
-		return s
-	}
-	return string(input)
 }
 
 // Bash write patterns, mirroring cmd/ccfiles: the destinations a shell command

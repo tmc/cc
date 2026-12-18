@@ -188,11 +188,10 @@ func geminiCLIIndexEntries(cutoff time.Time, project string) ([]IndexEntry, erro
 }
 
 func piIndexEntries(cutoff time.Time, project string) ([]IndexEntry, error) {
-	home, err := ccpaths.PiHome()
+	root, err := ccpaths.SessionsRoot("pi")
 	if err != nil {
 		return nil, err
 	}
-	root := filepath.Join(home, "sessions")
 	var entries []IndexEntry
 	err = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info == nil || info.IsDir() {
@@ -241,25 +240,26 @@ func openCodeIndexEntries(cutoff time.Time, project string) ([]IndexEntry, error
 	if err != nil {
 		return nil, err
 	}
-	root := filepath.Join(home, "storage", "session")
+	ctx := context.Background()
+	sessions, err := opencoderead.Discover(ctx, home, cutoff)
+	if err != nil {
+		return nil, err
+	}
 	var entries []IndexEntry
-	err = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info == nil || info.IsDir() {
-			return nil
+	for _, header := range sessions {
+		if !openCodeProject(ctx, header, project) {
+			continue
 		}
-		if !opencoderead.IsSessionPath(path) || info.ModTime().Before(cutoff) {
-			return nil
+		path := header.SourcePath
+		s, err := SummarizeFile(ctx, path)
+		if err != nil || s.TotalLines == 0 {
+			continue
 		}
-		if !openCodePathMatchesProject(context.Background(), path, project) {
-			return nil
+		if updated := time.UnixMilli(header.Time.Updated).UTC(); updated.After(s.LastTime) {
+			s.LastTime = updated
 		}
-		parsed, err := ReadFile(context.Background(), path)
-		if err != nil {
-			return nil
-		}
-		s := Summarize(path, parsed)
-		if s.TotalLines == 0 || s.LastTime.Before(cutoff) {
-			return nil
+		if s.LastTime.Before(cutoff) {
+			continue
 		}
 		modified := s.LastTime.Format(time.RFC3339Nano)
 		created := modified
@@ -268,6 +268,7 @@ func openCodeIndexEntries(cutoff time.Time, project string) ([]IndexEntry, error
 		}
 		entries = append(entries, IndexEntry{
 			SessionID:    s.SessionID,
+			IsSidechain:  header.ParentID != "",
 			FullPath:     path,
 			ProjectPath:  s.CWD,
 			GitBranch:    s.GitBranch,
@@ -277,10 +278,6 @@ func openCodeIndexEntries(cutoff time.Time, project string) ([]IndexEntry, error
 			Created:      created,
 			Modified:     modified,
 		})
-		return nil
-	})
-	if os.IsNotExist(err) {
-		return entries, nil
 	}
 	return entries, nil
 }

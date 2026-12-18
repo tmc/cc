@@ -20,4 +20,8 @@
 //
 // [ShortPath] abbreviates the home directory to "~", and [ParseDuration] extends
 // time.ParseDuration with "d" (day) and "w" (week) suffixes.
+//
+// PI_CODING_AGENT_SESSION_DIR sets a single directory for pi sessions
+// from all working directories. It takes precedence over the usual
+// sessions tree under [PiHome].
 package ccpaths

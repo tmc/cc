@@ -2,6 +2,7 @@ package ccpaths
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -30,8 +31,16 @@ func DataHome(harness string) (string, error) {
 }
 
 // SessionsRoot returns the directory under which the named harness stores
-// session data: the tree a search or index would walk.
+// session data. PI_CODING_AGENT_SESSION_DIR overrides the entire pi
+// session directory, including the usual per-project suffix. OpenCode
+// uses its data home when opencode.db exists and storage/session for
+// the legacy JSON layout.
 func SessionsRoot(harness string) (string, error) {
+	if harness == "pi" {
+		if d := os.Getenv("PI_CODING_AGENT_SESSION_DIR"); d != "" {
+			return expandPiPath(d)
+		}
+	}
 	home, err := DataHome(harness)
 	if err != nil {
 		return "", err
@@ -42,6 +51,9 @@ func SessionsRoot(harness string) (string, error) {
 	case "codex", "pi":
 		return filepath.Join(home, "sessions"), nil
 	case "opencode":
+		if info, err := os.Stat(filepath.Join(home, "opencode.db")); err == nil && !info.IsDir() {
+			return home, nil
+		}
 		return filepath.Join(home, "storage", "session"), nil
 	case "antigravity":
 		return filepath.Join(home, "brain"), nil
@@ -55,15 +67,18 @@ func SessionsRoot(harness string) (string, error) {
 // harnesses organize session data by date, opaque ID, or conversation rather
 // than by project, so ProjectDir returns an error for them; use SessionsRoot.
 func ProjectDir(harness, dir string) (string, error) {
-	home, err := DataHome(harness)
+	root, err := SessionsRoot(harness)
 	if err != nil {
 		return "", err
 	}
 	switch harness {
 	case "claude", "gemini":
-		return filepath.Join(home, "projects", EncodePath(dir)), nil
+		return filepath.Join(root, EncodePath(dir)), nil
 	case "pi":
-		return filepath.Join(home, "sessions", PiEncodePath(dir)), nil
+		if os.Getenv("PI_CODING_AGENT_SESSION_DIR") != "" {
+			return root, nil
+		}
+		return filepath.Join(root, PiEncodePath(dir)), nil
 	case "codex", "opencode", "antigravity":
 		return "", fmt.Errorf("harness %q has no per-project directory (sessions are organized by date or ID; use the sessions root)", harness)
 	}

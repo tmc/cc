@@ -19,16 +19,14 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/ccpaths"
+	"github.com/tmc/cc/internal/opencoderead"
 )
 
-// Message represents a Claude Code session message
+// Message is one visible replay item.
 type Message struct {
 	Type    string          `json:"type"`
 	Content json.RawMessage `json:"content,omitempty"`
-	Message *struct {
-		Role    string          `json:"role"`
-		Content json.RawMessage `json:"content"`
-	} `json:"message,omitempty"`
+	Message *cc.Message     `json:"message,omitempty"`
 	// IsVirtual and ToolUseResult carry the output of a tool called from a
 	// code-mode script, whose tool_result block Claude Code leaves empty.
 	IsVirtual     bool              `json:"isVirtual,omitempty"`
@@ -41,6 +39,9 @@ func (m Message) String() string {
 	role := m.Type
 	if m.Message != nil {
 		role = m.Message.Role
+		if role == "assistant" && m.Message.Model != "" {
+			role += " " + m.Message.Model
+		}
 	}
 
 	if m.IsVirtual && m.ToolUseResult != nil {
@@ -56,28 +57,33 @@ func (m Message) String() string {
 		content = string(m.Content)
 	}
 
-	// Try to extract text from content blocks if it's an array
-	if strings.HasPrefix(content, "[") {
-		var blocks []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}
-		if err := json.Unmarshal([]byte(content), &blocks); err == nil {
-			var texts []string
-			for _, block := range blocks {
-				if block.Text != "" {
-					texts = append(texts, block.Text)
+	if m.Message != nil && m.Message.ContentBlocks() != nil {
+		var lines []string
+		for _, block := range m.Message.ContentBlocks() {
+			switch block.Type {
+			case "text":
+				lines = append(lines, block.Text)
+			case "tool_use":
+				call := block.Name
+				if p := block.InputPath(); p != "" {
+					call += " " + p
+				} else if cmd := block.BashCommand(); cmd != "" {
+					call += " " + cmd
 				}
+				lines = append(lines, call)
+			case "tool_result":
+				lines = append(lines, block.Content)
 			}
-			if len(texts) > 0 {
-				content = strings.Join(texts, "\n")
-			}
+		}
+		if len(lines) > 0 {
+			content = strings.Join(lines, "\n")
+		}
+	} else if strings.HasPrefix(content, `"`) {
+		var text string
+		if json.Unmarshal([]byte(content), &text) == nil {
+			content = text
 		}
 	}
-
-	// Clean up JSON quotes if it's a simple string
-	content = strings.Trim(content, "\"")
-
 	return fmt.Sprintf("[%s] %s", role, content)
 }
 
@@ -358,6 +364,9 @@ func (m model) renderContent() string {
 
 	for i := 0; i < displayCount && i < len(m.messages); i++ {
 		msg := m.messages[i]
+		if !m.showRaw && msg.Type == "api-request-blob" {
+			continue
+		}
 		if m.showRaw {
 			lines = append(lines, msg.raw)
 		} else {
@@ -379,7 +388,7 @@ func (m model) renderContent() string {
 }
 
 func (m *model) readNextMessage() (Message, error) {
-	if m.reader == nil && (isOpenCodeReplayFile(m.file) || isPiReplayFile(m.file)) {
+	if m.reader == nil && m.file != "" {
 		messages, err := loadNormalizedMessages(m.file)
 		if err != nil {
 			return Message{}, err
@@ -413,7 +422,7 @@ func (m *model) readNextMessage() (Message, error) {
 }
 
 func loadMessages(file string, follow bool) ([]Message, *bufio.Reader, *os.File, error) {
-	if isOpenCodeReplayFile(file) || isPiReplayFile(file) {
+	if needsNormalization(file) {
 		messages, err := loadNormalizedMessages(file)
 		return messages, nil, nil, err
 	}
@@ -428,10 +437,10 @@ func loadMessages(file string, follow bool) ([]Message, *bufio.Reader, *os.File,
 
 	for {
 		line, err := reader.ReadString('\n')
-		if err == io.EOF {
+		if err == io.EOF && len(line) == 0 {
 			break
 		}
-		if err != nil {
+		if err != nil && err != io.EOF {
 			f.Close()
 			return nil, nil, nil, fmt.Errorf("failed to read file: %w", err)
 		}
@@ -494,21 +503,21 @@ func findSessionFile(sessionID string) (string, error) {
 		return file, nil
 	}
 
-	return "", fmt.Errorf("session file not found for ID: %s", sessionID)
+	return cc.ResolveSessionFile(context.Background(), sessionID, 0)
 }
 
-func isOpenCodeReplayFile(file string) bool {
-	p := filepath.ToSlash(file)
-	return strings.Contains(p, "/storage/session/") && strings.HasPrefix(filepath.Base(file), "ses_") && strings.HasSuffix(file, ".json")
+// Keep the line-oriented replay path for native Claude and legacy NDJSON.
+// A copied JSONL file can contain native rollouts outside a harness home.
+func needsNormalization(file string) bool {
+	switch cc.Harness(file) {
+	case "claude":
+		return false
+	case "unknown":
+		return strings.HasSuffix(file, ".jsonl")
+	}
+	return true
 }
 
-func isPiReplayFile(file string) bool {
-	p := filepath.ToSlash(file)
-	return strings.Contains(p, "/agent/sessions/") && strings.HasSuffix(file, ".jsonl")
-}
-
-// loadNormalizedMessages reads a session through cc.ReadFile (which normalizes
-// opencode and pi formats) and adapts the entries to replay Messages.
 func loadNormalizedMessages(file string) ([]Message, error) {
 	entries, err := cc.ReadFile(context.Background(), file)
 	if err != nil {
@@ -516,21 +525,28 @@ func loadNormalizedMessages(file string) ([]Message, error) {
 	}
 	var messages []Message
 	for _, e := range entries {
-		if e.Message == nil {
+		if e.Type == "api-request-blob" {
 			continue
+		}
+		msg := Message{Type: e.Type, Message: e.Message, IsVirtual: e.IsVirtual, ToolUseResult: e.ToolUseResult}
+		if e.Message == nil {
+			switch e.Subtype {
+			case "model_switch":
+				msg.Type = "model notice"
+				msg.Content, _ = json.Marshal(e.TurnModel)
+			case "agent_message", "system_message":
+				msg.Type = e.Subtype
+				msg.Content, _ = json.Marshal(e.Content)
+			default:
+				continue
+			}
 		}
 		raw, err := json.Marshal(e)
 		if err != nil {
 			return nil, err
 		}
-		messages = append(messages, Message{
-			Type: e.Type,
-			Message: &struct {
-				Role    string          `json:"role"`
-				Content json.RawMessage `json:"content"`
-			}{Role: e.Message.Role, Content: e.Message.Content},
-			raw: string(raw),
-		})
+		msg.raw = string(raw)
+		messages = append(messages, msg)
 	}
 	return messages, nil
 }
@@ -540,34 +556,30 @@ func findOpenCodeSessionFile(sessionID string) (string, bool) {
 	if err != nil || home == "" {
 		return "", false
 	}
-	root := filepath.Join(home, "storage", "session")
 	want := sessionID
 	if !strings.HasPrefix(want, "ses_") {
 		want = "ses_" + want
 	}
-	var found string
-	filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info == nil || info.IsDir() || found != "" {
-			return nil
+	sessions, err := opencoderead.Discover(context.Background(), home, time.Time{})
+	if err != nil {
+		return "", false
+	}
+	for _, s := range sessions {
+		if s.ID == want {
+			return s.SourcePath, true
 		}
-		base := filepath.Base(path)
-		if base == want+".json" || strings.TrimSuffix(base, ".json") == sessionID {
-			found = path
-		}
-		return nil
-	})
-	return found, found != ""
+	}
+	return "", false
 }
 
 // findPiSessionFile resolves a pi session ID to its file. pi names files
 // <timestamp>_<sessionID>.jsonl, so a session matches when its filename ends in
 // _<sessionID>.jsonl or equals <sessionID>.jsonl.
 func findPiSessionFile(sessionID string) (string, bool) {
-	home, err := ccpaths.PiHome()
-	if err != nil || home == "" {
+	root, err := ccpaths.SessionsRoot("pi")
+	if err != nil || root == "" {
 		return "", false
 	}
-	root := filepath.Join(home, "sessions")
 	var found string
 	filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info == nil || info.IsDir() || found != "" {

@@ -1,0 +1,4 @@
+{"seq": 1, "agent": "coordinator", "text": "Synthetic fixture text. Note for @interface-reviewer.", "time": "2026-12-02 23:21:10", "kind": "brief", "request_id": "00000011-1111-4111-8111-000000000011"}
+{"seq": 7, "agent": "coordinator", "text": "Synthetic fixture text. Note for @tester.", "time": "2026-12-02 23:21:16", "kind": "brief", "request_id": "00000012-1111-4111-8111-000000000012"}
+{"seq": 8, "agent": "tester", "text": "Synthetic fixture text. Note for @coordinator.", "time": "2026-12-02 23:23:14", "request_id": "00000013-1111-4111-8111-000000000013"}
+{"seq": 10, "agent": "interface-reviewer", "text": "Synthetic fixture text. Note for @coordinator.", "time": "2026-12-02 23:23:58", "request_id": "00000001-1111-4111-8111-000000000001"}

@@ -1,11 +1,7 @@
 package main
 
 import (
-	"path/filepath"
-	"strings"
-
 	"github.com/tmc/cc"
-	"github.com/tmc/cc/ccpaths"
 )
 
 // agentSlugs maps a harness name to the slug cass indexes its sessions under.
@@ -29,33 +25,23 @@ var agentSlugs = map[string]string{
 // a file from somewhere else is read as Claude Code, which is the format
 // [cc.ReadFile] assumes when nothing marks it otherwise.
 func agentForFile(path string, entries []cc.Entry) string {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		abs = path
+	// Antigravity lives under the Gemini home but reports disjoint counts.
+	harness := cc.Harness(path)
+	if harness == "codex" {
+		return codexAgent(entries)
 	}
-	for _, harness := range ccpaths.Harnesses {
-		home, err := ccpaths.DataHome(harness)
-		if err != nil {
-			continue
+	if slug := agentSlugs[harness]; slug != "" {
+		return slug
+	}
+	for _, e := range entries {
+		if slug := agentSlugs[e.Source]; slug != "" {
+			return slug
 		}
-		if !under(abs, home) {
-			continue
-		}
-		if harness == "codex" {
+		if e.Subtype == "turn_context" || e.Originator != "" {
 			return codexAgent(entries)
 		}
-		return agentSlugs[harness]
 	}
 	return "claude-code"
-}
-
-// under reports whether path is dir or sits beneath it.
-func under(path, dir string) bool {
-	if dir == "" {
-		return false
-	}
-	rel, err := filepath.Rel(dir, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // codexAgent tells the Codex CLI from the desktop app, which share a session

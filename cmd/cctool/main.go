@@ -21,34 +21,6 @@ var (
 	compactFlag   = flag.Bool("compact", false, "One-line output per tool use")
 )
 
-// BashInput is the parsed input for Bash tool calls.
-type BashInput struct {
-	Command     string `json:"command"`
-	Description string `json:"description,omitempty"`
-	Timeout     int    `json:"timeout,omitempty"`
-}
-
-// EditInput is the parsed input for Edit tool calls.
-type EditInput struct {
-	FilePath   string `json:"file_path"`
-	OldString  string `json:"old_string"`
-	NewString  string `json:"new_string"`
-	ReplaceAll bool   `json:"replace_all,omitempty"`
-}
-
-// ReadInput is the parsed input for Read tool calls.
-type ReadInput struct {
-	FilePath string `json:"file_path"`
-	Offset   int    `json:"offset,omitempty"`
-	Limit    int    `json:"limit,omitempty"`
-}
-
-// WriteInput is the parsed input for Write tool calls.
-type WriteInput struct {
-	FilePath string `json:"file_path"`
-	Content  string `json:"content"`
-}
-
 // GrepInput is the parsed input for Grep tool calls.
 type GrepInput struct {
 	Pattern    string `json:"pattern"`
@@ -109,12 +81,12 @@ func run() error {
 	counts := make(map[string]int)
 
 	for _, r := range readers {
-		entries, err := entriesFromReader(r)
+		entries, err := sessionargs.ReadAll(context.Background(), r)
 		if err != nil {
 			return err
 		}
 		for _, e := range entries {
-			if e.Message == nil {
+			if e.Message == nil || e.Type == "api-request-blob" {
 				continue
 			}
 			for _, tu := range e.Message.ToolUses() {
@@ -156,18 +128,6 @@ func run() error {
 	return nil
 }
 
-func entriesFromReader(r io.Reader) ([]cc.Entry, error) {
-	if f, ok := r.(*os.File); ok && f != os.Stdin {
-		return cc.ReadFile(context.Background(), f.Name())
-	}
-	rd := cc.NewReader(context.Background(), r)
-	var entries []cc.Entry
-	for rd.Next() {
-		entries = append(entries, rd.Entry())
-	}
-	return entries, rd.Err()
-}
-
 func printToolUse(tu cc.ContentBlock) {
 	if *showInputFlag {
 		fmt.Printf("── %s ──\n", tu.Name)
@@ -183,10 +143,10 @@ func printToolUse(tu cc.ContentBlock) {
 
 	switch tu.Name {
 	case "Bash":
-		var inp BashInput
+		var inp struct{ Description string }
 		json.Unmarshal(tu.Input, &inp)
 		if *compactFlag {
-			cmd := strings.Join(strings.Fields(inp.Command), " ")
+			cmd := strings.Join(strings.Fields(tu.BashCommand()), " ")
 			if len(cmd) > 120 {
 				cmd = cmd[:120] + "..."
 			}
@@ -195,37 +155,34 @@ func printToolUse(tu cc.ContentBlock) {
 			if inp.Description != "" {
 				fmt.Printf("# %s\n", inp.Description)
 			}
-			fmt.Printf("$ %s\n\n", inp.Command)
+			fmt.Printf("$ %s\n\n", tu.BashCommand())
 		}
 
-	case "Edit":
-		var inp EditInput
-		json.Unmarshal(tu.Input, &inp)
+	case "Edit", "MultiEdit":
 		if *compactFlag {
-			fmt.Printf("edit %s\n", inp.FilePath)
+			fmt.Printf("edit %s\n", tu.InputPath())
 		} else {
-			fmt.Printf("── Edit %s ──\n", inp.FilePath)
-			fmt.Printf("- %s\n+ %s\n\n", truncLines(inp.OldString, 3), truncLines(inp.NewString, 3))
+			fmt.Printf("── %s %s ──\n", tu.Name, tu.InputPath())
+			for _, ed := range tu.TextEdits() {
+				fmt.Printf("- %s\n+ %s\n\n", truncLines(ed.Old, 3), truncLines(ed.New, 3))
+			}
 		}
-
 	case "Write":
-		var inp WriteInput
-		json.Unmarshal(tu.Input, &inp)
 		if *compactFlag {
-			fmt.Printf("write %s (%d bytes)\n", inp.FilePath, len(inp.Content))
+			fmt.Printf("write %s (%d bytes)\n", tu.InputPath(), len(tu.WriteContent()))
 		} else {
-			fmt.Printf("── Write %s (%d bytes) ──\n\n", inp.FilePath, len(inp.Content))
+			fmt.Printf("── Write %s (%d bytes) ──\n\n", tu.InputPath(), len(tu.WriteContent()))
 		}
-
-	case "Read":
-		var inp ReadInput
+	case "Read", "View":
+		var inp struct{ Offset, Limit, StartLine, EndLine int }
 		json.Unmarshal(tu.Input, &inp)
-		fmt.Printf("read %s", inp.FilePath)
+		fmt.Printf("read %s", tu.InputPath())
 		if inp.Offset > 0 || inp.Limit > 0 {
 			fmt.Printf(" [offset:%d limit:%d]", inp.Offset, inp.Limit)
+		} else if inp.StartLine > 0 || inp.EndLine > 0 {
+			fmt.Printf(" [lines %d-%d]", inp.StartLine, inp.EndLine)
 		}
 		fmt.Println()
-
 	case "Grep":
 		var inp GrepInput
 		json.Unmarshal(tu.Input, &inp)

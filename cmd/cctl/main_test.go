@@ -185,6 +185,75 @@ func TestUsageListsRequests(t *testing.T) {
 	}
 }
 
+func TestSubcommandsMatchCmdDirectory(t *testing.T) {
+	entries, err := os.ReadDir("..")
+	if err != nil {
+		t.Fatalf("read cmd directory: %v", err)
+	}
+
+	haveBinary := make(map[string]bool)
+	for _, spec := range subcommands {
+		haveBinary[spec.binary] = true
+	}
+
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if name == "cctl" {
+			continue
+		}
+		if !haveBinary[name] {
+			t.Errorf("cmd/%s is not registered in subcommands", name)
+		}
+	}
+
+	for name, spec := range subcommands {
+		if _, err := os.Stat(filepath.Join("..", spec.binary)); err != nil {
+			t.Errorf("subcommand %q points to missing cmd/%s: %v", name, spec.binary, err)
+		}
+	}
+}
+
+func TestUsageListsAllSubcommands(t *testing.T) {
+	var buf strings.Builder
+	usage(&buf)
+	text := buf.String()
+
+	// Collect all command names and aliases listed in the Commands: section.
+	listed := make(map[string]bool)
+	inCommands := false
+	for _, line := range strings.Split(text, "\n") {
+		if line == "Commands:" {
+			inCommands = true
+			continue
+		}
+		if inCommands {
+			if line == "" {
+				break
+			}
+			// Command column is the first 15 characters ("  " + 13-char col).
+			col := line
+			if len(col) > 15 {
+				col = col[:15]
+			}
+			for _, tok := range strings.Split(strings.TrimSpace(col), ",") {
+				tok = strings.TrimSpace(tok)
+				if tok != "" {
+					listed[tok] = true
+				}
+			}
+		}
+	}
+
+	for name := range subcommands {
+		if !listed[name] {
+			t.Errorf("subcommand %q missing from usage()", name)
+		}
+	}
+}
+
 func slicesEqual[T comparable](a, b []T) bool {
 	if len(a) != len(b) {
 		return false

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"regexp"
 	"sort"
@@ -55,7 +54,7 @@ func run() error {
 
 	var ops []fileOp
 	for _, r := range readers {
-		entries, err := entriesFromReader(r)
+		entries, err := sessionargs.ReadAll(context.Background(), r)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 			continue
@@ -92,69 +91,33 @@ func run() error {
 	return output(ops)
 }
 
-func entriesFromReader(r io.Reader) ([]cc.Entry, error) {
-	if f, ok := r.(*os.File); ok && f != os.Stdin {
-		return cc.ReadFile(context.Background(), f.Name())
-	}
-	rd := cc.NewReader(context.Background(), r)
-	var entries []cc.Entry
-	for rd.Next() {
-		entries = append(entries, rd.Entry())
-	}
-	return entries, rd.Err()
-}
-
 func extractOps(e cc.Entry) []fileOp {
-	if e.Message == nil {
+	if e.Message == nil || e.Type == "api-request-blob" {
 		return nil
 	}
-
 	var ops []fileOp
-
 	for _, tu := range e.Message.ToolUses() {
+		var op string
 		switch tu.Name {
 		case "Write":
-			var inp struct {
-				FilePath string `json:"file_path"`
+			op = "write"
+		case "Edit", "MultiEdit", "NotebookEdit":
+			op = "edit"
+		case "Read", "View":
+			op = "read"
+		case "apply_patch":
+			for _, p := range cc.ApplyPatchPaths(tu.PatchText()) {
+				ops = append(ops, fileOp{File: p, Op: "edit", Tool: tu.Name})
 			}
-			json.Unmarshal(tu.Input, &inp)
-			if inp.FilePath != "" {
-				ops = append(ops, fileOp{File: inp.FilePath, Op: "write", Tool: "Write"})
-			}
-
-		case "Edit":
-			var inp struct {
-				FilePath string `json:"file_path"`
-			}
-			json.Unmarshal(tu.Input, &inp)
-			if inp.FilePath != "" {
-				ops = append(ops, fileOp{File: inp.FilePath, Op: "edit", Tool: "Edit"})
-			}
-
-		case "Read":
-			var inp struct {
-				FilePath string `json:"file_path"`
-			}
-			json.Unmarshal(tu.Input, &inp)
-			if inp.FilePath != "" {
-				ops = append(ops, fileOp{File: inp.FilePath, Op: "read", Tool: "Read"})
-			}
-
-		case "NotebookEdit":
-			var inp struct {
-				NotebookPath string `json:"notebook_path"`
-			}
-			json.Unmarshal(tu.Input, &inp)
-			if inp.NotebookPath != "" {
-				ops = append(ops, fileOp{File: inp.NotebookPath, Op: "edit", Tool: "NotebookEdit"})
-			}
-
+			continue
 		case "Bash":
-			var inp struct {
-				Command string `json:"command"`
-			}
-			json.Unmarshal(tu.Input, &inp)
-			ops = append(ops, bashFileOps(inp.Command)...)
+			ops = append(ops, bashFileOps(tu.BashCommand())...)
+			continue
+		default:
+			continue
+		}
+		if path := tu.InputPath(); path != "" {
+			ops = append(ops, fileOp{File: path, Op: op, Tool: tu.Name})
 		}
 	}
 	return ops

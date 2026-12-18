@@ -24,6 +24,7 @@ type Tail struct {
 	anchor         []byte
 	sessionID      string
 	fold           codexFold
+	decoder        lineDecoder
 	assistant      Entry
 	assistantIndex int
 	count          int
@@ -94,7 +95,9 @@ func (t *Tail) Poll(ctx context.Context) (TailUpdate, error) {
 	if err := ctx.Err(); err != nil {
 		return TailUpdate{}, err
 	}
-	if snapshotPath(t.path) {
+	// Once a non-empty append-only prefix is committed its format is
+	// known. Snapshot-based formats keep no committed offset.
+	if t.offset == 0 && snapshotFormat(t.path) != "" {
 		entries, err := ReadFile(ctx, t.path)
 		if err != nil {
 			return TailUpdate{}, err
@@ -130,7 +133,9 @@ func (t *Tail) Poll(ctx context.Context) (TailUpdate, error) {
 	next := *t
 	next.summary = newSummarizer(t.path)
 	next.summary.s = t.summary.s
+	next.summary.primary, next.summary.children = t.summary.primary, t.summary.children
 	next.summary.s.DistinctCWDs = append([]string(nil), t.summary.s.DistinctCWDs...)
+	next.summary.s.ModelHistory = append([]string(nil), t.summary.s.ModelHistory...)
 	for cwd := range t.summary.seenCWDs {
 		next.summary.seenCWDs[cwd] = true
 	}
@@ -161,7 +166,8 @@ func (t *Tail) Poll(ctx context.Context) (TailUpdate, error) {
 		if readErr != nil && readErr != io.EOF {
 			return TailUpdate{}, readErr
 		}
-		e, ok := decodeLine(line)
+		decoder := next.decoder
+		e, ok := decoder.decode(line)
 		if !complete {
 			if ok {
 				if e.SessionID == "" {
@@ -173,6 +179,7 @@ func (t *Tail) Poll(ctx context.Context) (TailUpdate, error) {
 			}
 			break
 		}
+		next.decoder = decoder
 		next.offset += int64(len(line) + 1)
 		if ok {
 			if e.SessionID != "" {
@@ -180,20 +187,15 @@ func (t *Tail) Poll(ctx context.Context) (TailUpdate, error) {
 			} else {
 				e.SessionID = next.sessionID
 			}
-			consumed := false
-			if e.Type == "system" && e.Subtype == "token_count" && e.Usage != nil && next.fold.add(e) {
-				if next.assistantIndex >= 0 && next.assistantIndex < t.count {
-					revision = &TailRevision{Index: next.assistantIndex, Entry: next.assistant}
-				}
-				if e.RateLimits == nil {
-					consumed = true
-				} else {
-					e.Usage, e.UsageTotal = nil, nil
-				}
+			keep, revised := next.fold.apply(&e, next.decoder.codex)
+			if revised && next.assistantIndex >= 0 && next.assistantIndex < t.count {
+				revision = &TailRevision{Index: next.assistantIndex, Entry: next.assistant}
 			}
-			if !consumed {
-				next.fold.see(e)
-				if e.Message != nil && e.Message.Role == "assistant" {
+			if keep {
+				if next.fold.assistant == nil {
+					next.assistantIndex = -1
+					next.assistant = Entry{}
+				} else if next.fold.assistant == e.Message {
 					next.assistant = e
 					next.assistantIndex = next.count
 				}
@@ -247,6 +249,7 @@ func (t *Tail) Poll(ctx context.Context) (TailUpdate, error) {
 	update.Offset = next.offset
 	update.Summary = next.summary.s
 	update.Summary.DistinctCWDs = append([]string(nil), next.summary.s.DistinctCWDs...)
+	update.Summary.ModelHistory = append([]string(nil), next.summary.s.ModelHistory...)
 	*t = next
 	return update, nil
 }
@@ -273,8 +276,9 @@ func copyTailEntry(e Entry) (Entry, error) {
 	if err := json.Unmarshal(data, &copy); err != nil {
 		return Entry{}, err
 	}
-	// JSON cloning detaches nested pointers, but marshaling compacts raw JSON
-	// and omits internal fields. Preserve those verbatim as well.
+	// JSON cloning detaches nested pointers but compacts raw JSON.
+	// Preserve the original spelling for callers comparing snapshots.
+	copy.OriginData = bytes.Clone(e.OriginData)
 	copy.ThinkingMetadata = bytes.Clone(e.ThinkingMetadata)
 	copy.Todos = bytes.Clone(e.Todos)
 	copy.Data = bytes.Clone(e.Data)
@@ -286,18 +290,15 @@ func copyTailEntry(e Entry) (Entry, error) {
 		copy.Attachment.Raw = bytes.Clone(e.Attachment.Raw)
 	}
 	if e.ToolUseResult != nil {
-		copy.ToolUseResult.Text = e.ToolUseResult.Text
+		copy.ToolUseResult.Raw = bytes.Clone(e.ToolUseResult.Raw)
 		copy.ToolUseResult.Content = bytes.Clone(e.ToolUseResult.Content)
+		copy.ToolUseResult.Annotations = bytes.Clone(e.ToolUseResult.Annotations)
+		copy.ToolUseResult.Response = bytes.Clone(e.ToolUseResult.Response)
+		copy.ToolUseResult.Plan = bytes.Clone(e.ToolUseResult.Plan)
+		for i, question := range e.ToolUseResult.Questions {
+			copy.ToolUseResult.Questions[i].Options = bytes.Clone(question.Options)
+		}
 	}
 	copy.Timestamp = e.Timestamp
-	copy.TurnModel = e.TurnModel
-	if e.UsageTotal != nil {
-		total := *e.UsageTotal
-		if total.CacheCreation != nil {
-			detail := *total.CacheCreation
-			total.CacheCreation = &detail
-		}
-		copy.UsageTotal = &total
-	}
 	return copy, nil
 }

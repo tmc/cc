@@ -2,7 +2,9 @@ package codexread
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -90,4 +92,17 @@ func TestMessageUUID(t *testing.T) {
 	if !ok || e.UUID != "prompt" {
 		t.Fatalf("prompt UUID = %q", e.UUID)
 	}
+}
+
+func ExampleReadHeader() {
+	input := strings.NewReader(`{"type":"session_meta","payload":{"id":"child","parent_thread_id":"lead"}}
+{"type":"session_meta","payload":{"id":"lead"}}`)
+	e, err := ReadHeader(input)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(e.SessionID, e.ParentThreadID)
+	// Output:
+	// child lead
 }

@@ -1,0 +1,12 @@
+{
+  "conversationId": "00000010-1111-4111-8111-000000000010",
+  "subagentDescriptor": {
+    "typeName": "worker",
+    "role": "Swarm Worker (tester)"
+  },
+  "state": "SUBAGENT_STATE_KILLED",
+  "spawnStepIndex": 25,
+  "workspaceUris": [
+    "file:///home/user/example"
+  ]
+}

@@ -1,4 +1,3 @@
-// Command ccroundtrip checks that harness histories survive normalization.
 package main
 
 import (
@@ -19,18 +18,45 @@ import (
 	"time"
 
 	"github.com/tmc/cc"
+	"github.com/tmc/cc/internal/antigravityread"
+	"github.com/tmc/cc/internal/geminiread"
+	"github.com/tmc/cc/internal/opencoderead"
 )
 
 type report struct {
-	Path            string `json:"path"`
-	Harness         string `json:"harness"`
-	Entries         int    `json:"entries"`
-	ToolUses        int    `json:"tool_uses"`
-	ToolResults     int    `json:"tool_results"`
-	DanglingUses    int    `json:"dangling_uses"`
-	OrphanResults   int    `json:"orphan_results"`
-	TruncatedFields int    `json:"truncated_fields,omitempty"`
-	Error           string `json:"error,omitempty"`
+	Path                string   `json:"path"`
+	Harness             string   `json:"harness"`
+	Entries             int      `json:"entries"`
+	Native              bool     `json:"native_verified,omitempty"`
+	NativeRecords       int      `json:"native_records,omitempty"`
+	ToolUses            int      `json:"tool_uses"`
+	ToolResults         int      `json:"tool_results"`
+	Inherited           int      `json:"inherited_entries,omitempty"`
+	InlineOutcomes      int      `json:"inline_outcomes,omitempty"`
+	InvalidRows         int      `json:"invalid_rows,omitempty"`
+	FirstInvalid        int      `json:"first_invalid_row,omitempty"`
+	RestoredOutputs     int      `json:"restored_outputs,omitempty"`
+	MissingOutputs      int      `json:"missing_outputs,omitempty"`
+	DanglingUses        int      `json:"dangling_uses"`
+	OrphanResults       int      `json:"orphan_results"`
+	TruncatedFields     int      `json:"truncated_fields,omitempty"`
+	ModelHistory        []string `json:"model_history,omitempty"`
+	Member              string   `json:"member,omitempty"`
+	BoardPosts          int      `json:"board_posts,omitempty"`
+	Deliveries          int      `json:"deliveries,omitempty"`
+	InheritedDeliveries int      `json:"inherited_deliveries,omitempty"`
+	BoardActions        int      `json:"board_actions,omitempty"`
+	BoardReminders      int      `json:"board_reminders,omitempty"`
+	RosterActions       int      `json:"roster_actions,omitempty"`
+	SubagentCalls       int      `json:"subagent_calls,omitempty"`
+	DirectSends         int      `json:"direct_sends,omitempty"`
+	StatusQueries       int      `json:"status_queries,omitempty"`
+	PlanWrites          int      `json:"plan_writes,omitempty"`
+	ModelEvents         int      `json:"model_events,omitempty"`
+	CompanionError      string   `json:"companion_error,omitempty"`
+	ChunkStreams        int      `json:"chunk_streams,omitempty"`
+	ChunkError          string   `json:"chunk_error,omitempty"`
+	Error               string   `json:"error,omitempty"`
 }
 
 func main() {
@@ -44,30 +70,41 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("ccroundtrip", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	jsonOutput := fs.Bool("json", false, "print reports as JSON")
-	strict := fs.Bool("strict", false, "fail on dangling tool calls and orphan tool results")
+	strict := fs.Bool("strict", false, "fail on incomplete inputs, unpaired tools, or divergent companions")
+	native := fs.Bool("native", false, "retain and check original records for saved sessions too")
+	swarm := fs.Bool("swarm", false, "check the board, inboxes and every member transcript")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() == 0 {
-		return errors.New("usage: ccroundtrip [-json] [-strict] path ...")
+		return errors.New("usage: ccroundtrip [-json] [-native] [-strict] [-swarm] path ...")
 	}
 
-	paths, err := sessionFiles(fs.Args())
-	if err != nil {
-		return err
+	var reports []report
+	if *swarm {
+		for _, target := range fs.Args() {
+			reports = append(reports, checkSwarm(ctx, target, *strict, *native)...)
+		}
+	} else {
+		paths, err := sessionFiles(ctx, fs.Args())
+		if err != nil {
+			return err
+		}
+		for _, path := range paths {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			reports = append(reports, checkFile(ctx, path, *strict, *native))
+		}
 	}
-	if len(paths) == 0 {
+	if len(reports) == 0 {
 		return errors.New("no session files found")
 	}
-
-	reports := make([]report, 0, len(paths))
 	failed := false
-	for _, path := range paths {
-		r := checkFile(ctx, path, *strict)
-		if r.Error != "" {
+	for _, r := range reports {
+		if r.Error != "" || *strict && (r.CompanionError != "" || r.ChunkError != "") {
 			failed = true
 		}
-		reports = append(reports, r)
 	}
 	if *jsonOutput {
 		enc := json.NewEncoder(stdout)
@@ -81,10 +118,48 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				fmt.Fprintf(stdout, "FAIL %s: %s\n", r.Path, r.Error)
 				continue
 			}
-			fmt.Fprintf(stdout, "ok %s harness=%s entries=%d tools=%d results=%d dangling=%d orphan=%d",
-				r.Path, r.Harness, r.Entries, r.ToolUses, r.ToolResults, r.DanglingUses, r.OrphanResults)
+			status := "ok"
+			if *strict && (r.CompanionError != "" || r.ChunkError != "") {
+				status = "FAIL"
+			}
+			fmt.Fprintf(stdout, "%s %s harness=%s entries=%d tools=%d results=%d dangling=%d orphan=%d",
+				status, r.Path, r.Harness, r.Entries, r.ToolUses, r.ToolResults, r.DanglingUses, r.OrphanResults)
+			if r.Native {
+				fmt.Fprintf(stdout, " native=verified records=%d", r.NativeRecords)
+			}
+			if r.Inherited > 0 {
+				fmt.Fprintf(stdout, " inherited=%d", r.Inherited)
+			}
 			if r.TruncatedFields > 0 {
 				fmt.Fprintf(stdout, " truncated=%d", r.TruncatedFields)
+			}
+			if r.InlineOutcomes > 0 {
+				fmt.Fprintf(stdout, " inline=%d", r.InlineOutcomes)
+			}
+			if r.InvalidRows > 0 {
+				fmt.Fprintf(stdout, " invalid_rows=%d first=%d", r.InvalidRows, r.FirstInvalid)
+			}
+			if r.RestoredOutputs > 0 || r.MissingOutputs > 0 {
+				fmt.Fprintf(stdout, " restored=%d missing=%d", r.RestoredOutputs, r.MissingOutputs)
+			}
+			if len(r.ModelHistory) > 0 {
+				fmt.Fprintf(stdout, " models=%s", strings.Join(r.ModelHistory, "→"))
+			}
+			if r.Member != "" {
+				fmt.Fprintf(stdout, " member=%s board=%d deliveries=%d actions=%d reminders=%d roster=%d direct=%d status=%d plans=%d model_events=%d",
+					r.Member, r.BoardPosts, r.Deliveries, r.BoardActions, r.BoardReminders, r.RosterActions, r.DirectSends, r.StatusQueries, r.PlanWrites, r.ModelEvents)
+			}
+			if r.InheritedDeliveries > 0 {
+				fmt.Fprintf(stdout, " inherited_deliveries=%d", r.InheritedDeliveries)
+			}
+			if r.ChunkStreams > 0 {
+				fmt.Fprintf(stdout, " chunk_streams=%d", r.ChunkStreams)
+			}
+			if r.ChunkError != "" {
+				fmt.Fprintf(stdout, " chunks=%q", r.ChunkError)
+			}
+			if r.CompanionError != "" {
+				fmt.Fprintf(stdout, " companion=%q", r.CompanionError)
 			}
 			fmt.Fprintln(stdout)
 		}
@@ -95,7 +170,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
-func sessionFiles(args []string) ([]string, error) {
+func sessionFiles(ctx context.Context, args []string) ([]string, error) {
 	seen := make(map[string]bool)
 	var paths []string
 	add := func(path string) {
@@ -105,10 +180,31 @@ func sessionFiles(args []string) ([]string, error) {
 			paths = append(paths, path)
 		}
 	}
+	addDatabase := func(file string) error {
+		sessions, err := opencoderead.DatabaseSessions(ctx, file)
+		if err != nil {
+			return err
+		}
+		for _, s := range sessions {
+			add(file + "#" + s.ID)
+		}
+		return nil
+	}
 	for _, arg := range args {
-		info, err := os.Stat(arg)
+		file, id, db := opencoderead.DatabasePath(arg)
+		if db && id == "" {
+			if err := addDatabase(file); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		info, err := os.Stat(file)
 		if err != nil {
 			return nil, err
+		}
+		if dir := antigravityread.ChunkDir(arg); dir != "" {
+			add(dir)
+			continue
 		}
 		if !info.IsDir() {
 			add(arg)
@@ -118,12 +214,38 @@ func sessionFiles(args []string) ([]string, error) {
 			if err != nil {
 				return err
 			}
-			if entry.IsDir() || filepath.Ext(path) != ".jsonl" {
+			if entry.IsDir() {
+				if dir := antigravityread.ChunkDir(path); dir != "" {
+					preferred, _ := antigravityread.TranscriptFile(antigravityread.SessionDir(dir))
+					if preferred == "" || antigravityread.ChunkDir(preferred) == dir {
+						add(dir)
+					}
+					return filepath.SkipDir
+				}
 				return nil
 			}
-			if filepath.Base(path) == "transcript_full.jsonl" {
-				compact := filepath.Join(filepath.Dir(path), "transcript.jsonl")
-				if _, err := os.Stat(compact); err == nil {
+			if file, _, ok := opencoderead.DatabasePath(path); ok {
+				return addDatabase(file)
+			}
+			if geminiread.IsSessionPath(path) && geminiread.Superseded(path) {
+				return nil
+			}
+			if geminiread.IsSessionPath(path) || opencoderead.IsSessionPath(path) {
+				add(path)
+				return nil
+			}
+			if filepath.Ext(path) != ".jsonl" && filepath.Ext(path) != ".ndjson" {
+				return nil
+			}
+			if strings.Contains(filepath.ToSlash(path), ".system_generated/") && !antigravityread.IsSessionPath(path) {
+				return nil
+			}
+			if entry.Name() == "board.jsonl" || entry.Name() == "history.jsonl" || strings.HasSuffix(entry.Name(), ".journal.jsonl") {
+				return nil
+			}
+			if entry.Name() == "transcript.jsonl" {
+				full := filepath.Join(filepath.Dir(path), "transcript_full.jsonl")
+				if _, err := os.Stat(full); err == nil {
 					return nil
 				}
 			}
@@ -138,56 +260,114 @@ func sessionFiles(args []string) ([]string, error) {
 	return paths, nil
 }
 
-func checkFile(ctx context.Context, path string, strict bool) report {
+func checkFile(ctx context.Context, path string, strict, native bool) report {
 	r := report{Path: path, Harness: cc.Harness(path)}
-	entries, err := cc.ReadFile(ctx, path)
+	read := cc.ReadFile
+	if native {
+		read = cc.ReadFileWithNative
+	}
+	entries, err := read(ctx, path)
 	if err != nil {
 		r.Error = err.Error()
 		return r
+	}
+	nativeSteps := antigravityread.IsSessionPath(path)
+	if !nativeSteps && (filepath.Ext(path) == ".jsonl" || filepath.Ext(path) == ".ndjson") {
+		if err := r.checkRows(ctx); err != nil {
+			r.Error = err.Error()
+			return r
+		}
 	}
 	if len(entries) == 0 {
 		r.Error = "decoded no entries"
 		return r
 	}
 	r.Entries = len(entries)
-
-	var normalized bytes.Buffer
-	enc := json.NewEncoder(&normalized)
-	for i, entry := range entries {
-		if err := enc.Encode(entry); err != nil {
-			r.Error = fmt.Sprintf("encode entry %d: %v", i, err)
-			return r
-		}
+	// A normalized export may live outside its harness home. Its source
+	// identifies the harness, but does not imply that sidecars exist.
+	if r.Harness == "unknown" && entries[0].Native != nil {
+		r.Harness = entries[0].Native.Harness
 	}
-	got, err := cc.ReadAll(ctx, bytes.NewReader(normalized.Bytes()))
-	if err != nil {
-		r.Error = fmt.Sprintf("decode normalized history: %v", err)
-		return r
-	}
-	if len(got) != len(entries) {
-		r.Error = fmt.Sprintf("normalized entry count = %d, want %d", len(got), len(entries))
-		return r
-	}
-	for i := range entries {
-		if !equalNormalized(entries[i], got[i]) {
-			r.Error = fmt.Sprintf("normalized entry %d changed", i)
-			return r
+	if r.Harness == "unknown" {
+		first := entries[0]
+		switch first.Source {
+		case "pi", "gemini", "opencode", "antigravity", "claude", "codex":
+			r.Harness = first.Source
+		default:
+			if first.Type == "system" && first.Subtype == "session_meta" {
+				r.Harness = "codex"
+			}
 		}
 	}
 
+	r.ModelHistory = cc.Summarize(path, entries).ModelHistory
+	if err := checkNormalized(ctx, entries); err != nil {
+		r.Error = err.Error()
+		return r
+	}
+	switch err := checkNative(ctx, entries); {
+	case err == nil:
+		r.Native = true
+		switch {
+		case entries[0].Native != nil:
+			for _, e := range entries {
+				r.NativeRecords += len(e.Native.Rows)
+			}
+		case entries[0].Source == "opencode" && entries[0].Subtype == "session_meta":
+			r.NativeRecords = 1 // a session export is one JSON document
+		default:
+			r.NativeRecords = len(entries)
+		}
+	case native || !errors.Is(err, cc.ErrNoNative):
+		r.Error = err.Error()
+		return r
+	}
+	if nativeSteps {
+		r.ChunkStreams, r.ChunkError = checkChunks(ctx, path)
+		r.TruncatedFields, r.CompanionError, err = checkAntigravity(ctx, path, entries)
+		if err != nil {
+			r.Error = err.Error()
+			return r
+		}
+	}
 	uses := make(map[string]int)
 	results := make(map[string]int)
 	for _, entry := range entries {
-		if entry.Message == nil {
+		if entry.Inherited {
+			r.Inherited++
+		}
+		if a := entry.Antigravity; a != nil && a.OutputURI != "" {
+			if a.OutputRestored {
+				r.RestoredOutputs++
+			} else {
+				r.MissingOutputs++
+			}
+		}
+		// Request blobs copy earlier messages into Claude's API history.
+		// They round-trip above but are not additional tool executions.
+		if entry.Message == nil || entry.Type == "api-request-blob" {
 			continue
 		}
-		for _, use := range entry.Message.ToolUses() {
-			r.ToolUses++
-			uses[use.ID]++
-		}
-		for _, result := range entry.Message.ToolResults() {
-			r.ToolResults++
-			results[result.ToolUseID]++
+		for _, block := range entry.Message.ContentBlocks() {
+			switch block.Type {
+			case "tool_use":
+				r.ToolUses++
+				// Codex reports web searches as a single item, often
+				// without an id or a separate tool output.
+				if entry.Source == "codex" && entry.Subtype == "web_search_call" {
+					switch block.Status {
+					case "completed", "failed", "cancelled", "canceled":
+						r.InlineOutcomes++
+					default:
+						r.DanglingUses++
+					}
+					continue
+				}
+				uses[block.ID]++
+			case "tool_result":
+				r.ToolResults++
+				results[block.ToolUseID]++
+			}
 		}
 	}
 	for id, count := range uses {
@@ -204,18 +384,120 @@ func checkFile(ctx context.Context, path string, strict bool) report {
 			r.OrphanResults++
 		}
 	}
-	if strict && (r.DanglingUses > 0 || r.OrphanResults > 0) {
-		r.Error = fmt.Sprintf("tool references: %d dangling uses, %d orphan results", r.DanglingUses, r.OrphanResults)
-		return r
+	if strict {
+		var problems []string
+		if r.InvalidRows != 0 {
+			problems = append(problems, fmt.Sprintf("%d invalid JSONL rows starting at line %d", r.InvalidRows, r.FirstInvalid))
+		}
+		if r.MissingOutputs != 0 {
+			problems = append(problems, fmt.Sprintf("%d unrestored step outputs", r.MissingOutputs))
+		}
+		if r.DanglingUses > 0 || r.OrphanResults > 0 {
+			problems = append(problems, fmt.Sprintf("tool references: %d dangling uses, %d orphan results", r.DanglingUses, r.OrphanResults))
+		}
+		r.Error = strings.Join(problems, ", ")
 	}
 
-	if r.Harness == "antigravity" {
-		r.TruncatedFields, err = checkAntigravityCompanion(path)
-		if err != nil {
-			r.Error = err.Error()
+	return r
+}
+
+// The reader tolerates malformed or partially written lines. A successful
+// round trip of the remaining rows must not hide source damage.
+func (r *report) checkRows(ctx context.Context) error {
+	f, err := os.Open(r.Path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64<<10), cc.MaxLineSize)
+	for i := 1; sc.Scan(); i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) > 0 && (line[0] != '{' || !json.Valid(line)) {
+			r.InvalidRows++
+			if r.FirstInvalid == 0 {
+				r.FirstInvalid = i
+			}
 		}
 	}
-	return r
+	return sc.Err()
+}
+
+// Reconstitute the native JSON from the entries, then check the native
+// decoder too. A normalized round trip alone would miss a dropped part.
+func checkNative(ctx context.Context, entries []cc.Entry) error {
+	r, w := io.Pipe()
+	defer r.Close()
+	go func() { w.CloseWithError(cc.WriteNative(w, entries)) }()
+	if entries[0].Native != nil {
+		return checkRecords(ctx, r, entries)
+	}
+	return checkReader(ctx, r, entries, entries[0].Source)
+}
+
+// Sidecars and roster membership depend on the original path. Check the
+// restored records themselves, including all updates folded into entries.
+func checkRecords(ctx context.Context, r io.Reader, entries []cc.Entry) error {
+	dec := json.NewDecoder(r)
+	n := 0
+	for _, e := range entries {
+		for _, row := range e.Native.Rows {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			n++
+			var got json.RawMessage
+			if err := dec.Decode(&got); err != nil {
+				return fmt.Errorf("native record %d: %w", n, err)
+			}
+			if !equalJSON(row, got) {
+				return fmt.Errorf("native record %d changed", n)
+			}
+		}
+	}
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
+		return fmt.Errorf("unexpected data after native record %d", n)
+	}
+	return nil
+}
+
+// Stream the encoded entries through the same reader used by cccat.
+// Some live histories are hundreds of megabytes before normalization.
+func checkNormalized(ctx context.Context, entries []cc.Entry) error {
+	r, w := io.Pipe()
+	defer r.Close()
+	go func() {
+		enc := json.NewEncoder(w)
+		for i := range entries {
+			if err := enc.Encode(&entries[i]); err != nil {
+				w.CloseWithError(fmt.Errorf("encode entry %d: %w", i, err))
+				return
+			}
+		}
+		w.Close()
+	}()
+	return checkReader(ctx, r, entries, "normalized")
+}
+
+func checkReader(ctx context.Context, r io.Reader, entries []cc.Entry, kind string) error {
+	rd := cc.NewReader(ctx, r)
+	n := 0
+	for rd.Next() {
+		if n >= len(entries) || !equalNormalized(entries[n], rd.Entry()) {
+			return fmt.Errorf("%s entry %d changed", kind, n)
+		}
+		n++
+	}
+	if err := rd.Err(); err != nil {
+		return fmt.Errorf("decode %s history: %w", kind, err)
+	}
+	if n != len(entries) {
+		return fmt.Errorf("%s entry count = %d, want %d", kind, n, len(entries))
+	}
+	return nil
 }
 
 var (
@@ -283,114 +565,25 @@ func equalValue(a, b reflect.Value) bool {
 		}
 		return true
 	default:
-		return reflect.DeepEqual(a.Interface(), b.Interface())
+		return a.Equal(b)
 	}
 }
 
 func equalJSON(a, b []byte) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
+	if bytes.Equal(a, b) {
+		return true
+	}
+	if a == nil || b == nil || !json.Valid(a) || !json.Valid(b) {
+		return false
 	}
 	var av, bv any
-	if json.Unmarshal(a, &av) != nil || json.Unmarshal(b, &bv) != nil {
-		return bytes.Equal(a, b)
+	decode := func(data []byte, v *any) error {
+		d := json.NewDecoder(bytes.NewReader(data))
+		d.UseNumber()
+		return d.Decode(v)
+	}
+	if decode(a, &av) != nil || decode(b, &bv) != nil {
+		return false
 	}
 	return reflect.DeepEqual(av, bv)
-}
-
-type rawStep struct {
-	StepIndex       int                        `json:"step_index"`
-	Type            string                     `json:"type"`
-	CreatedAt       string                     `json:"created_at"`
-	TruncatedFields []string                   `json:"truncated_fields"`
-	Fields          map[string]json.RawMessage `json:"-"`
-}
-
-func (s *rawStep) UnmarshalJSON(data []byte) error {
-	type plain rawStep
-	if err := json.Unmarshal(data, (*plain)(s)); err != nil {
-		return err
-	}
-	return json.Unmarshal(data, &s.Fields)
-}
-
-func checkAntigravityCompanion(path string) (int, error) {
-	dir := filepath.Dir(path)
-	if info, err := os.Stat(path); err == nil && info.IsDir() {
-		dir = filepath.Join(path, ".system_generated", "logs")
-	}
-	if filepath.Base(path) != "transcript.jsonl" && filepath.Base(path) != "transcript_full.jsonl" {
-		return 0, nil
-	}
-	compactPath := filepath.Join(dir, "transcript.jsonl")
-	fullPath := filepath.Join(dir, "transcript_full.jsonl")
-	compact, err := readRawSteps(compactPath)
-	if filepath.Base(path) == "transcript_full.jsonl" && errors.Is(err, fs.ErrNotExist) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	var truncated int
-	for _, step := range compact {
-		truncated += len(step.TruncatedFields)
-	}
-	if truncated == 0 {
-		return 0, nil
-	}
-	full, err := readRawSteps(fullPath)
-	if err != nil {
-		return 0, fmt.Errorf("read AGY full transcript: %w", err)
-	}
-	queues := make(map[string][]rawStep)
-	for _, step := range full {
-		key := rawStepKey(step)
-		queues[key] = append(queues[key], step)
-	}
-	for _, step := range compact {
-		key := rawStepKey(step)
-		matches := queues[key]
-		if len(matches) == 0 {
-			if len(step.TruncatedFields) > 0 {
-				return 0, fmt.Errorf("AGY full transcript has no occurrence for %s", key)
-			}
-			continue
-		}
-		queues[key] = matches[1:]
-		for _, field := range step.TruncatedFields {
-			if _, ok := matches[0].Fields[field]; !ok {
-				return 0, fmt.Errorf("AGY full transcript occurrence %s lacks %q", key, field)
-			}
-		}
-	}
-	return truncated, nil
-}
-
-func rawStepKey(step rawStep) string {
-	return fmt.Sprintf("%d:%s:%s", step.StepIndex, step.Type, step.CreatedAt)
-}
-
-func readRawSteps(path string) ([]rawStep, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var steps []rawStep
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 256<<10), cc.MaxLineSize)
-	for scanner.Scan() {
-		if strings.TrimSpace(scanner.Text()) == "" {
-			continue
-		}
-		var step rawStep
-		if err := json.Unmarshal(scanner.Bytes(), &step); err != nil {
-			continue
-		}
-		steps = append(steps, step)
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	return steps, nil
 }

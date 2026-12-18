@@ -3,6 +3,7 @@ package ccpaths
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -68,10 +69,45 @@ func TestDecodeSegmentsDotPrefix(t *testing.T) {
 	}
 }
 
+func TestDecodeSegmentsFileName(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "decode")
+	for _, name := range []string{"archive.tar.gz", "dash-separated-name"} {
+		want := filepath.Join(root, name)
+		if err := os.MkdirAll(want, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := DecodeSegments(root, strings.Split(EncodePath(name), "-"))
+		if !ok {
+			t.Errorf("DecodeSegments(%q) returned !ok", name)
+		} else if got != want {
+			t.Errorf("DecodeSegments(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestDecodeSegmentsMissing(t *testing.T) {
 	if _, ok := DecodeSegments("", []string{"nope-not-here-" + t.Name()}); ok {
 		t.Errorf("DecodeSegments returned ok for missing path")
 	}
+}
+
+func TestDecodeSegmentsLongMissing(t *testing.T) {
+	remaining := strings.Split(strings.Repeat("missing-", 21)+"missing", "-")
+	if got, ok := DecodeSegments(t.TempDir(), remaining); ok {
+		t.Errorf("DecodeSegments returned %q, true", got)
+	}
+}
+
+func BenchmarkDecodeSegmentsMissing(b *testing.B) {
+	root := b.TempDir()
+	remaining := strings.Split(strings.Repeat("missing-", 9)+"missing", "-")
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if got, ok := DecodeSegments(root, remaining); ok {
+			b.Fatalf("DecodeSegments returned %q, true", got)
+		}
+	}
+	b.ReportMetric(float64(len(remaining)), "segments/op")
 }
 
 func TestParseDuration(t *testing.T) {

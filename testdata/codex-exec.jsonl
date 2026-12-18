@@ -1,0 +1,8 @@
+{"type":"thread.started","thread_id":"demo"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Missing model metadata","severity":"warning"}}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"cat sample.txt","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.updated","item":{"id":"item_1","type":"command_execution","command":"cat sample.txt","aggregated_output":"gr","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"cat sample.txt","aggregated_output":"green\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"The color is green.","phase":"final_answer"}}
+{"type":"turn.completed","usage":{"input_tokens":203,"cached_input_tokens":36,"cache_write_input_tokens":0,"output_tokens":22,"reasoning_output_tokens":8}}

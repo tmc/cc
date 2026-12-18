@@ -245,3 +245,31 @@ func TestReadFileFrom_UnterminatedLastLineReturnedNotCounted(t *testing.T) {
 		t.Fatalf("newOffset2 = %d, want %d", newOff2, fi.Size())
 	}
 }
+
+func TestSnapshotOffsets(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		input string
+	}{
+		{"brain/w/.system_generated/logs/transcript_full.jsonl", `{"type":"PLANNER_RESPONSE","source":"MODEL","step_index":1,"model":"a"}`},
+		{"brain/w/.system_generated/logs/chunks/transcript_full/00000000.jsonl", `{"type":"PLANNER_RESPONSE","source":"MODEL","step_index":1,"model":"a"}`},
+		{"exec.jsonl", `{"type":"thread.started","thread_id":"demo"}`},
+		{"claude.jsonl", `{"type":"system","subtype":"init","session_id":"id"}`},
+		{"capture.jsonl", `{"type":"init","session_id":"sample","model":"auto"}`},
+		{"run.jsonl", `{"type":"step_start","timestamp":111,"sessionID":"ses_demo","part":{"type":"step-start"}}`},
+		{"copied.jsonl", `{"sessionId":"g","projectHash":"hash","kind":"main"}`},
+		{"chats/session-x.json", `{"sessionId":"g","messages":[{"type":"gemini","content":"hi","model":"a"}]}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), tt.name)
+			writeFile(t, path, []byte(tt.input))
+			got, n, p, err := ReadFileFrom(t.Context(), path, 0)
+			if err != nil || len(got) == 0 || p != nil || n != int64(len(tt.input)) {
+				t.Fatalf("snapshot: %d entries, offset %d, partial %v, error %v", len(got), n, p, err)
+			}
+			if _, _, _, err := ReadFileFrom(t.Context(), path, n); !errors.Is(err, ErrTailInvalid) {
+				t.Errorf("nonzero offset: %v, want ErrTailInvalid", err)
+			}
+		})
+	}
+}

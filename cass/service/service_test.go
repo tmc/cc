@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -203,8 +204,44 @@ func TestOpenCodeCustomHomeIndexing(t *testing.T) {
 	if n, err := svc.IndexRoots(ctx, []string{storage}); err != nil || n != 1 {
 		t.Fatalf("IndexRoots = %d, %v, want one OpenCode session", n, err)
 	}
+	if n, err := svc.IndexPaths(ctx, []string{path}); err != nil || n != 1 {
+		t.Fatalf("IndexPaths = %d, %v, want one OpenCode session", n, err)
+	}
 	hit, err := svc.Session(ctx, "ses_override")
 	if err != nil || hit.Agent != "opencode" || hit.SourcePath != path {
 		t.Fatalf("Session = %+v, %v, want OpenCode source %s", hit, err, path)
+	}
+}
+
+func TestIndexOpenCodeDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "opencode.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	schema, err := os.ReadFile("../../testdata/opencode.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("PRAGMA journal_mode=WAL;\n" + string(schema)); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := New(Config{DBPath: filepath.Join(t.TempDir(), "index.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	ctx := t.Context()
+	if _, err := db.Exec("UPDATE session_v2 SET time_updated = ? WHERE id = 'ses_parent'", time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{path, path + "#ses_parent"} {
+		if n, err := svc.IndexPaths(ctx, []string{file}); err != nil || n != 1 {
+			t.Fatalf("IndexPaths(%q) = %d, %v, want one session", file, n, err)
+		}
+	}
+	if hit, err := svc.Session(ctx, "ses_parent"); err != nil || hit.SourcePath != path+"#ses_parent" {
+		t.Fatalf("Session = %+v, %v", hit, err)
 	}
 }

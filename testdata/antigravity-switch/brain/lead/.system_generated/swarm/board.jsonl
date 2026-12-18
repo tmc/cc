@@ -1,0 +1,2 @@
+{"seq":1,"agent":"coordinator","text":"@monitor Send @audit [done] #1 when ready.","kind":"brief","time":"2026-12-16 01:00:00","request_id":"brief-req"}
+{"seq":2,"agent":"monitor","text":"@audit @coordinator [done] #1 test\nSecond line.","time":"2026-12-16 01:00:13","request_id":"post-req"}

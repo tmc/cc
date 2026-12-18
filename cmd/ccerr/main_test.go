@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/tmc/cc/internal/sessionargs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,7 +40,7 @@ func TestFindErrors(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer f.Close()
-			entries, err := entriesFromReader(f)
+			entries, err := sessionargs.ReadAll(t.Context(), f)
 			if err != nil {
 				t.Fatal(err)
 			}

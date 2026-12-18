@@ -14,6 +14,21 @@ import (
 	"github.com/fsnotify/fsnotify"
 )
 
+func TestOpenCodeWatch(t *testing.T) {
+	for _, name := range []string{"opencode.db", "opencode-work.db"} {
+		for _, file := range []string{name, name + "-wal"} {
+			if !isSessionWatchFile(file) || parentSessionPath(file) != name {
+				t.Errorf("%s does not trigger a scan of %s", file, name)
+			}
+		}
+	}
+	for _, file := range []string{"opencode.db-shm", "opencode.db-journal", "index.db", "index.db-wal"} {
+		if isSessionWatchFile(file) {
+			t.Errorf("unexpected trigger for %s", file)
+		}
+	}
+}
+
 func TestSSEBrokerDisconnectsSlowClient(t *testing.T) {
 	b := NewSSEBroker()
 	ch := b.Subscribe()

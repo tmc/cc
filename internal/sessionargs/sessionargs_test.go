@@ -2,6 +2,7 @@ package sessionargs
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -73,4 +74,16 @@ func TestOpenNoArgsReadsStdin(t *testing.T) {
 	if len(readers) != 1 || readers[0] != io.Reader(os.Stdin) {
 		t.Errorf("Open() = %v, want [os.Stdin]", readers)
 	}
+}
+
+func ExampleReadAll() {
+	input := strings.NewReader(`{"type":"user","message":{"role":"user","content":"Hello"}}`)
+	entries, err := ReadAll(context.Background(), input)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(entries[0].Message.TextContent())
+	// Output:
+	// Hello
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -21,7 +22,7 @@ type geminiChatFile struct {
 	ProjectHash string              `json:"projectHash"`
 	StartTime   string              `json:"startTime"`
 	LastUpdated string              `json:"lastUpdated"`
-	Messages    []geminiChatMessage `json:"messages"`
+	Messages    []geminiChatMessage `json:"messages,omitempty"`
 }
 
 type geminiChatMessage struct {
@@ -34,6 +35,7 @@ type geminiChatMessage struct {
 		Input  int `json:"input"`
 		Output int `json:"output"`
 		Cached int `json:"cached"`
+		Total  int `json:"total"`
 	} `json:"tokens,omitempty"`
 }
 
@@ -48,7 +50,7 @@ func run() error {
 	var (
 		from      = flag.String("from", "", "Claude session JSONL file to import")
 		toProject = flag.String("to-project", "", "Target project path in Gemini (required unless -out is set)")
-		out       = flag.String("out", "", "Output session JSON path (optional)")
+		out       = flag.String("out", "", "Output .jsonl journal or .json snapshot path (optional)")
 		dryRun    = flag.Bool("dry-run", false, "Print output path/summary without writing file")
 	)
 	flag.Parse()
@@ -78,11 +80,18 @@ func run() error {
 	if projectPath == "" && *out == "" {
 		return fmt.Errorf("missing -to-project or -out")
 	}
-	projectHash := ""
-	if projectPath != "" {
-		sum := sha256.Sum256([]byte(projectPath))
-		projectHash = fmt.Sprintf("%x", sum[:])
+	project := projectPath
+	if project == "" {
+		project = entries[0].CWD
+		if project == "" {
+			project, err = os.Getwd()
+			if err != nil {
+				return err
+			}
+		}
 	}
+	sum := sha256.Sum256([]byte(project))
+	projectHash := fmt.Sprintf("%x", sum)
 
 	chat := geminiChatFile{
 		SessionID:   sessionID,
@@ -118,17 +127,38 @@ func run() error {
 		_ = os.WriteFile(filepath.Join(filepath.Dir(filepath.Dir(outPath)), ".project_root"), []byte(projectPath+"\n"), 0o644)
 	}
 
-	b, err := json.MarshalIndent(chat, "", "  ")
+	b, err := encodeChat(chat, filepath.Ext(outPath) == ".jsonl")
 	if err != nil {
 		return fmt.Errorf("marshal output: %w", err)
 	}
-	b = append(b, '\n')
 	if err := os.WriteFile(outPath, b, 0o644); err != nil {
 		return fmt.Errorf("write output: %w", err)
 	}
 
 	fmt.Println(outPath)
 	return nil
+}
+
+func encodeChat(chat geminiChatFile, journal bool) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	messages := chat.Messages
+	if journal {
+		chat.Messages = nil
+	} else {
+		enc.SetIndent("", "  ")
+	}
+	if err := enc.Encode(chat); err != nil {
+		return nil, err
+	}
+	if journal {
+		for _, m := range messages {
+			if err := enc.Encode(m); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return b.Bytes(), nil
 }
 
 // dropCounts tracks Claude concepts that the Gemini session format cannot
@@ -168,7 +198,7 @@ func toGeminiMessages(entries []cc.Entry) ([]geminiChatMessage, dropCounts) {
 			drops.subagents++
 			continue
 		}
-		if e.Message == nil {
+		if e.Message == nil || e.Type == "api-request-blob" {
 			continue
 		}
 		role := e.Message.Role
@@ -178,7 +208,21 @@ func toGeminiMessages(entries []cc.Entry) ([]geminiChatMessage, dropCounts) {
 		drops.toolUses += len(e.Message.ToolUses())
 		drops.toolResults += len(e.Message.ToolResults())
 
-		text := strings.TrimSpace(e.Message.TextContent())
+		// TextContent also searches structured tool data. A transcript
+		// handoff should never turn a tool result into a user request.
+		var text string
+		if blocks := e.Message.ContentBlocks(); blocks != nil {
+			var parts []string
+			for _, block := range blocks {
+				if block.Type == "text" && block.Text != "" {
+					parts = append(parts, block.Text)
+				}
+			}
+			text = strings.Join(parts, "\n")
+		} else {
+			text = e.Message.TextContent()
+		}
+		text = strings.TrimSpace(text)
 		if text == "" {
 			drops.emptyText++
 			continue
@@ -195,19 +239,17 @@ func toGeminiMessages(entries []cc.Entry) ([]geminiChatMessage, dropCounts) {
 			m.Type = "user"
 			// Match modern Gemini format where user content is an array of text parts.
 			m.Content = []map[string]string{{"text": text}}
-			if e.Message.Usage != nil {
-				m.Tokens.Input = e.Message.Usage.InputTokens
-				m.Tokens.Output = e.Message.Usage.OutputTokens
-				m.Tokens.Cached = e.Message.Usage.CacheReadInputTokens
-			}
 		} else {
 			m.Type = "gemini"
 			m.Content = text
 			m.Model = e.Message.Model
-			if e.Message.Usage != nil {
-				m.Tokens.Input = e.Message.Usage.InputTokens
-				m.Tokens.Output = e.Message.Usage.OutputTokens
-				m.Tokens.Cached = e.Message.Usage.CacheReadInputTokens
+			if u := e.Message.Usage; u != nil {
+				// Claude reports uncached input separately. Gemini's
+				// prompt count includes cache reads and writes.
+				m.Tokens.Input = u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
+				m.Tokens.Cached = u.CacheReadInputTokens
+				m.Tokens.Output = u.OutputTokens
+				m.Tokens.Total = m.Tokens.Input + m.Tokens.Output
 			}
 		}
 		out = append(out, m)
@@ -245,7 +287,7 @@ func defaultGeminiOutPath(projectPath, sessionID, startTS string) (string, error
 	if ts, err := time.Parse(time.RFC3339, startTS); err == nil {
 		t = ts.UTC()
 	}
-	file := fmt.Sprintf("session-%s-%s.json", t.Format("2006-01-02T15-04"), short)
+	file := fmt.Sprintf("session-%s-%s.jsonl", t.Format("2006-01-02T15-04"), short)
 	return filepath.Join(gh, "tmp", name, "chats", file), nil
 }
 

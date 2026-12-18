@@ -48,6 +48,10 @@ const tsFormat = "2006-01-02T15:04:05Z07:00"
 // Requires a non-empty teammate_id.
 var teammateMessagePattern = regexp.MustCompile(`<teammate-message\s+teammate_id="([^"]+)"`)
 
+// boardMentionPattern matches @member mentions in Antigravity swarm board
+// posts. Members are addressed by name; the coordinator as @coordinator.
+var boardMentionPattern = regexp.MustCompile("(?:^|[\\s(\\[,;:`*_\"'])@([A-Za-z][A-Za-z0-9_-]*)")
+
 // teammateSummaryPattern extracts the summary attribute from teammate-message tags.
 var teammateSummaryPattern = regexp.MustCompile(`<teammate-message\s+teammate_id="([^"]+)"[^>]*\bsummary="([^"]*)"`)
 
@@ -79,7 +83,7 @@ func extractStats(entries []cc.Entry, records []ccusage.Record) cass.SessionStat
 		if e.ToolUseResult != nil && e.ToolUseResult.Status == "async_launched" && e.ToolUseResult.RunID != "" {
 			s.WorkflowAsyncRuns++
 		}
-		if e.Message == nil {
+		if e.Message == nil || e.Type == "api-request-blob" {
 			continue
 		}
 
@@ -111,23 +115,29 @@ func extractStats(entries []cc.Entry, records []ccusage.Record) cass.SessionStat
 				s.ToolBreakdown[b.Name]++
 
 				switch b.Name {
-				case "Read":
-					fp := extractFilePath(b.Input)
+				case "Read", "View": // View: Antigravity and Gemini CLI reads
+					fp := b.InputPath()
 					if fp != "" {
 						filesRead[fp] = true
 					}
 				case "Write":
-					fp := extractFilePath(b.Input)
+					fp := b.InputPath()
 					if fp != "" {
 						filesWritten[fp] = true
 					}
-					s.LinesWritten += countLines(extractContent(b.Input))
-				case "Edit":
-					fp := extractFilePath(b.Input)
+					s.LinesWritten += countLines(b.WriteContent())
+				case "Edit", "MultiEdit", "NotebookEdit":
+					fp := b.InputPath()
 					if fp != "" {
 						filesEdited[fp] = true
 					}
-					s.LinesWritten += countLines(extractNewString(b.Input))
+					for _, edit := range b.TextEdits() {
+						s.LinesWritten += countLines(edit.New)
+					}
+				case "apply_patch":
+					for _, path := range cc.ApplyPatchPaths(b.PatchText()) {
+						filesEdited[path] = true
+					}
 				case "Task":
 					s.SubagentSpawns++
 					// Check if this Task spawns a team member.
@@ -163,6 +173,17 @@ func extractStats(entries []cc.Entry, records []ccusage.Record) cass.SessionStat
 					s.TeamTaskOps++
 				case "send_input":
 					s.TeamInboxSends++
+				// Antigravity swarm tools.
+				case "swarm":
+					if swarmAction(b.Input) == "add" {
+						s.TeamMembersSpawned++
+					} else {
+						s.TeamTaskOps++
+					}
+				case "post_message", "send_message":
+					s.TeamInboxSends++
+				case "read_board", "swarm_wait":
+					s.TeamInboxReads++
 				}
 			}
 		}
@@ -259,7 +280,7 @@ func ClassifyTeamRole(entries []cc.Entry) (teamName, agentName string, isLead bo
 		}
 
 		// Check for TeamCreate tool use (definitive lead signal).
-		if e.Message != nil && e.Message.Role == "assistant" {
+		if e.Message != nil && e.Message.Role == "assistant" && e.Type != "api-request-blob" {
 			for _, b := range e.Message.ContentBlocks() {
 				if b.Type == "tool_use" && b.Name == "TeamCreate" {
 					hasTeamCreate = true
@@ -301,7 +322,7 @@ func ExtractTeamLinks(entries []cc.Entry) []cass.SessionLink {
 	}
 
 	for _, e := range entries {
-		if e.Message == nil {
+		if e.Message == nil || e.Type == "api-request-blob" {
 			continue
 		}
 
@@ -335,7 +356,52 @@ func ExtractTeamLinks(entries []cc.Entry) []cass.SessionLink {
 							})
 						}
 					}
-				case "SendMessage", "AgentMessage":
+				case "swarm":
+					// Antigravity swarm member spawn.
+					if swarmAction(b.Input) != "add" {
+						break
+					}
+					name := extractTaskMemberName(b.Input)
+					if name != "" && !seen["team-spawn:"+name] {
+						seen["team-spawn:"+name] = true
+						links = append(links, cass.SessionLink{
+							SourceSession: sender,
+							TargetSession: name,
+							Kind:          "team",
+							Action:        "team-spawn",
+							TeamName:      teamName,
+							Timestamp:     ts,
+						})
+					}
+				case "post_message":
+					// Antigravity board post; @mentions address members.
+					text := extractPostText(b.Input)
+					for _, m := range boardMentionPattern.FindAllStringSubmatch(text, -1) {
+						recipient := m[1]
+						if recipient == "coordinator" {
+							// The swarm coordinator is the team lead.
+							recipient = "team-lead"
+						}
+						key := "team-message:" + sender + ":" + recipient
+						if recipient == sender || seen[key] {
+							continue
+						}
+						seen[key] = true
+						summary := text
+						if len(summary) > 200 {
+							summary = summary[:200] + "..."
+						}
+						links = append(links, cass.SessionLink{
+							SourceSession: sender,
+							TargetSession: recipient,
+							Kind:          "team",
+							Action:        "team-message",
+							Text:          summary,
+							TeamName:      teamName,
+							Timestamp:     ts,
+						})
+					}
+				case "SendMessage", "AgentMessage", "send_message":
 					// Message to another agent.
 					recipient := extractRecipient(b.Input)
 					if recipient != "" {
@@ -343,6 +409,10 @@ func ExtractTeamLinks(entries []cc.Entry) []cass.SessionLink {
 						if !seen[key] {
 							seen[key] = true
 							summary := extractSummary(b.Input)
+							if b.Name == "send_message" {
+								// The direct body can be private. Do not copy it into the graph.
+								summary = "direct message"
+							}
 							if len(summary) > 200 {
 								summary = summary[:200] + "..."
 							}
@@ -500,36 +570,6 @@ func countTeamCommands(cmd string, s *cass.SessionStats) {
 	}
 }
 
-func extractFilePath(raw json.RawMessage) string {
-	var obj struct {
-		FilePath string `json:"file_path"`
-	}
-	if json.Unmarshal(raw, &obj) == nil {
-		return obj.FilePath
-	}
-	return ""
-}
-
-func extractContent(raw json.RawMessage) string {
-	var obj struct {
-		Content string `json:"content"`
-	}
-	if json.Unmarshal(raw, &obj) == nil {
-		return obj.Content
-	}
-	return ""
-}
-
-func extractNewString(raw json.RawMessage) string {
-	var obj struct {
-		NewString string `json:"new_string"`
-	}
-	if json.Unmarshal(raw, &obj) == nil {
-		return obj.NewString
-	}
-	return ""
-}
-
 func extractTaskTeamName(raw json.RawMessage) string {
 	var obj struct {
 		TeamName string `json:"team_name"`
@@ -575,4 +615,26 @@ func countLines(s string) int {
 		return 0
 	}
 	return strings.Count(s, "\n") + 1
+}
+
+// swarmAction returns the action of an Antigravity swarm tool call.
+func swarmAction(raw json.RawMessage) string {
+	var obj struct {
+		Action string `json:"action"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		return obj.Action
+	}
+	return ""
+}
+
+// extractPostText returns the text of an Antigravity post_message call.
+func extractPostText(raw json.RawMessage) string {
+	var obj struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		return obj.Text
+	}
+	return ""
 }

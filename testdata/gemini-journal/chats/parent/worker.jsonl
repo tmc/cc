@@ -1,0 +1,4 @@
+{"sessionId":"worker","kind":"subagent","projectHash":"p","startTime":"2026-12-16T10:00:03Z"}
+{"id":"u","type":"user","timestamp":"2026-12-16T10:00:03Z","content":"Review."}
+{"id":"g1","type":"gemini","timestamp":"2026-12-16T10:00:04Z","model":"a","content":"checking","tokens":{"input":7,"cached":1,"output":1}}
+{"id":"g2","type":"gemini","timestamp":"2026-12-16T10:00:05Z","model":"b","content":"ready","tokens":{"input":8,"cached":2,"output":2}}
