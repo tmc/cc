@@ -35,6 +35,7 @@
 //	export       → ccexport    Export session records.
 //	redact       → ccredact    Redact transcripts.
 //	specgate     → specgate    Check a spec against a reviewer report.
+//	sync         → ccsync      Preview harness configuration changes.
 //	err          → ccerr       Find errors and retries.
 //	hooks        → cchooks     Report coding-agent hook configuration.
 //	import       → ccimport    Convert Claude Code sessions to Gemini format.

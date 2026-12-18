@@ -42,6 +42,7 @@ var subcommands = map[string]subcommandSpec{
 	"export":   {binary: "ccexport"},
 	"redact":   {binary: "ccredact"},
 	"specgate": {binary: "specgate"},
+	"sync":     {binary: "ccsync"},
 	"err":      {binary: "ccerr"},
 	"hooks":    {binary: "cchooks"},
 	"import":   {binary: "ccimport"},
@@ -194,6 +195,7 @@ Commands:
   export       Export session records
   redact       Redact transcripts
   specgate     Check a spec against a reviewer report
+  sync         Preview harness configuration changes
   err          Find errors and retries
   hooks        Report coding-agent hook configuration
   import       Convert Claude Code sessions to Gemini format
