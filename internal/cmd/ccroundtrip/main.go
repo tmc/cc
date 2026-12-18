@@ -20,6 +20,7 @@ import (
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/internal/antigravityread"
 	"github.com/tmc/cc/internal/geminiread"
+	"github.com/tmc/cc/internal/nacread"
 	"github.com/tmc/cc/internal/opencoderead"
 )
 
@@ -191,6 +192,10 @@ func sessionFiles(ctx context.Context, args []string) ([]string, error) {
 		return nil
 	}
 	for _, arg := range args {
+		if nacread.IsSessionPath(arg) {
+			add(arg)
+			continue
+		}
 		file, id, db := opencoderead.DatabasePath(arg)
 		if db && id == "" {
 			if err := addDatabase(file); err != nil {

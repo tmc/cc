@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/tmc/cc"
+	"github.com/tmc/cc/internal/nacread"
 )
 
 func TestEqualNormalizedJSONSpelling(t *testing.T) {
@@ -144,6 +146,37 @@ func TestSessionFilesPrefersAntigravityFull(t *testing.T) {
 	}
 	if len(paths) != 1 || filepath.Base(paths[0]) != "transcript_full.jsonl" {
 		t.Fatalf("paths = %v, want full transcript only", paths)
+	}
+}
+
+func TestRunNAC(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "sessions.db")
+	db, err := sql.Open("sqlite", store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`CREATE TABLE sessions (session_id TEXT PRIMARY KEY, cwd TEXT, model TEXT, messages_json TEXT, created_at TEXT, updated_at TEXT);
+INSERT INTO sessions VALUES ('session / one', '/workspace', 'test-model',
+    '[{"role":"user","content":"hello"},
+      {"role":"assistant","tool_calls":[{"id":"call-1","function":{"name":"inspect","arguments":"{}"}}]},
+      {"role":"tool","tool_call_id":"call-1","content":"done"}]',
+    '2026-10-01T00:00:00Z', '2026-10-01T00:00:01Z');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := nacread.Path(store, "session / one")
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), []string{"-strict", "-json", path}, &stdout, &stderr); err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, stderr.String(), stdout.String())
+	}
+	var reports []report
+	if err := json.Unmarshal(stdout.Bytes(), &reports); err != nil {
+		t.Fatal(err)
+	}
+	want := report{Path: path, Harness: "nac", Entries: 5, ToolUses: 1, ToolResults: 1}
+	if len(reports) != 1 || !reflect.DeepEqual(reports[0], want) {
+		t.Fatalf("reports = %+v, want [%+v]", reports, want)
 	}
 }
 
