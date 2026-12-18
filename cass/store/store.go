@@ -374,7 +374,7 @@ func (s *DB) migrate() error {
 
 	` + workflowsSchema + `
 
-	` + sessionSkillsSchema + decisionsSchema + memorySchema + `
+	` + sessionSkillsSchema + decisionsSchema + memorySchema + trajectorySchema + `
 
 	` + jobsAgentsSchema + `
 
@@ -408,6 +408,9 @@ func (s *DB) migrate() error {
 	`
 	if err := createSQLiteSchema(s.db, schema); err != nil {
 		return err
+	}
+	if err := migrateTrajectoryRefs(s.db); err != nil {
+		return fmt.Errorf("migrate trajectory references: %w", err)
 	}
 	// Best-effort migrations for columns added after initial schema.
 	for _, col := range []string{
