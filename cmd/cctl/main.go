@@ -43,6 +43,7 @@ var subcommands = map[string]subcommandSpec{
 	"redact":   {binary: "ccredact"},
 	"specgate": {binary: "specgate"},
 	"sync":     {binary: "ccsync"},
+	"lanes":    {binary: "cclanes"},
 	"err":      {binary: "ccerr"},
 	"hooks":    {binary: "cchooks"},
 	"import":   {binary: "ccimport"},
@@ -196,6 +197,7 @@ Commands:
   redact       Redact transcripts
   specgate     Check a spec against a reviewer report
   sync         Preview harness configuration changes
+  lanes        List worktrees, gates and live agents
   err          Find errors and retries
   hooks        Report coding-agent hook configuration
   import       Convert Claude Code sessions to Gemini format

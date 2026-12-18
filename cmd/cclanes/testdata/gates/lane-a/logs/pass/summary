@@ -1,0 +1,4 @@
+PASS budget
+PASS xinventory
+all.bash: 20 passed, 0 failed, 0 skipped, 20 checks
+go-iroh 3333333333333333333333333333333333333333

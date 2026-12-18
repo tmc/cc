@@ -1,0 +1,8 @@
+c1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa qwen35: group routed FP8 MoE (src bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) free=43G
+c1 budget rc=0 pass=748 fail=0 skip=5 pkgfail=0; TestKernelBudgets=[1 pass]
+c1 race examples rc=1 pass=0 fail=1 skip=0 pkgfail=1;
+    failed github.com/tmc/lib/examples/internal/faultbench TestPlantDeterministic
+c2 cccccccccccccccccccccccccccccccccccccccc ds4-min: check power hooks (src dddddddddddddddddddddddddddddddddddddddd) free=42G
+c2 budget rc=0 pass=748 fail=0 skip=5 pkgfail=0;
+back at cccccccccccccccccccccccccccccccccccccccc free=49G
+exit=0

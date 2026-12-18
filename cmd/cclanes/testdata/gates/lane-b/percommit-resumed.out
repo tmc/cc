@@ -1,0 +1,7 @@
+c1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa qwen35: group routed FP8 MoE (src bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) free=17G
+c1 budget rc=0 pass=748 fail=0 skip=5 pkgfail=0;
+PAUSE before c2: 13 GiB free
+c2 cccccccccccccccccccccccccccccccccccccccc ds4-min: check power hooks (src dddddddddddddddddddddddddddddddddddddddd) free=42G
+c2 budget rc=0 pass=748 fail=0 skip=5 pkgfail=0;
+back at cccccccccccccccccccccccccccccccccccccccc free=49G
+exit=0

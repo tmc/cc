@@ -272,6 +272,7 @@ the full API.
 | [`ccinbox`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccinbox) | Read and write agent inbox messages. |
 | [`cctask`](https://pkg.go.dev/github.com/tmc/cc/cmd/cctask) | Manage persistent tasks for agent teams. |
 | [`ccapprove`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccapprove) | Handle plan and permission approval workflows. |
+| [`cclanes`](https://pkg.go.dev/github.com/tmc/cc/cmd/cclanes) | Show work lanes with their gate results and live agents, and flag unattended failing or paused gates. |
 
 ### Meta
 
