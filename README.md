@@ -182,6 +182,30 @@ embedded repo hash correlates sessions back to a working tree without
 extra lookups. Use them as filenames, log keys, or correlation IDs
 across `cc` tools.
 
+## NAC sessions
+
+NAC conversations are stored as SQLite snapshots. cc reads the default
+`NAC_HOME/store.db`, `XDG_CONFIG_HOME/nac/store.db`, or
+`~/.config/nac/store.db`, and the current project's `.nac/store.db`.
+For a custom store, including a path configured in NAC's `config.toml`, set
+`CC_NAC_STORE` explicitly:
+
+```sh
+export CC_NAC_STORE=/path/to/store.db
+ccsessions -harness nac -since 7d
+ccresume -harness nac SESSION_ID
+ccrender SESSION_ID
+cccat -text "$CC_NAC_STORE#nac:SESSION_ID"
+cass index
+```
+
+`STORE#nac:SESSION_ID` identifies one database row. Quote the locator in the
+shell; URL escape IDs containing reserved characters. These locators work
+with the transcript commands and are returned by discovery and `ccresume
+-paths`. They are read through cc tools rather than filesystem utilities.
+
+See [NAC format and coverage](docs/nac.md) for storage details and limits.
+
 ## Library
 
 The `cc` package gives you an [`Entry`](https://pkg.go.dev/github.com/tmc/cc#Entry)
