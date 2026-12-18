@@ -9,7 +9,7 @@ import (
 
 // Harnesses lists the coding-agent harness names understood by DataHome,
 // SessionsRoot, and ProjectDir.
-var Harnesses = []string{"claude", "gemini", "codex", "opencode", "pi", "antigravity", "nac"}
+var Harnesses = []string{"claude", "gemini", "codex", "grok", "opencode", "pi", "antigravity", "nac"}
 
 // DataHome returns the base data directory for the named harness.
 func DataHome(harness string) (string, error) {
@@ -20,6 +20,8 @@ func DataHome(harness string) (string, error) {
 		return GeminiHome()
 	case "codex":
 		return CodexHome()
+	case "grok":
+		return GrokHome()
 	case "opencode":
 		return OpenCodeHome()
 	case "pi":
@@ -50,7 +52,7 @@ func SessionsRoot(harness string) (string, error) {
 	switch harness {
 	case "claude", "gemini":
 		return filepath.Join(home, "projects"), nil
-	case "codex", "pi":
+	case "codex", "grok", "pi":
 		return filepath.Join(home, "sessions"), nil
 	case "opencode":
 		if info, err := os.Stat(filepath.Join(home, "opencode.db")); err == nil && !info.IsDir() {
@@ -83,7 +85,7 @@ func ProjectDir(harness, dir string) (string, error) {
 			return root, nil
 		}
 		return filepath.Join(root, PiEncodePath(dir)), nil
-	case "codex", "opencode", "antigravity", "nac":
+	case "codex", "grok", "opencode", "antigravity", "nac":
 		return "", fmt.Errorf("harness %q has no per-project directory (sessions are organized by date or ID; use the sessions root)", harness)
 	}
 	return "", fmt.Errorf("unknown harness %q", harness)

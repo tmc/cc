@@ -1,4 +1,4 @@
-// Package ccpaths resolves the Claude, Gemini, Codex, opencode, and pi home
+// Package ccpaths resolves the Claude, Gemini, Codex, Grok, opencode, and pi home
 // directories and encodes or decodes Claude Code's project-directory path
 // format.
 //
@@ -7,7 +7,8 @@
 // [ClaudeHome], [GeminiHome], [CodexHome], [OpenCodeHome], and [PiHome] honor
 // the CLAUDE_HOME, GEMINI_HOME, CODEX_HOME, OPENCODE_HOME, and
 // PI_CODING_AGENT_DIR environment variables, falling back to ~/.claude,
-// ~/.gemini, ~/.codex, ~/.local/share/opencode, and ~/.pi/agent respectively.
+// ~/.gemini, ~/.codex, ~/.grok, ~/.local/share/opencode, and ~/.pi/agent
+// respectively.
 //
 // # Path encoding
 //

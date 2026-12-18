@@ -226,3 +226,32 @@ func TestAntigravityHomeOverride(t *testing.T) {
 		t.Errorf("AntigravityHome with ANTIGRAVITY_HOME = %q, want /custom/antigravity", got)
 	}
 }
+
+func TestGrokHome(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home dir")
+	}
+	tests := []struct {
+		name string
+		env  string
+		want string
+	}{
+		{"default", "", filepath.Join(home, ".grok")},
+		{"absolute override", "/custom/grok", "/custom/grok"},
+		{"tilde override", "~/work/grok", filepath.Join(home, "work", "grok")},
+		{"bare tilde", "~", home},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("GROK_HOME", tt.env)
+			got, err := GrokHome()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("GrokHome with GROK_HOME=%q = %q, want %q", tt.env, got, tt.want)
+			}
+		})
+	}
+}

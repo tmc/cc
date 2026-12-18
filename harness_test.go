@@ -10,26 +10,28 @@ import (
 // classifies synthetic paths deterministically, independent of the real machine.
 // AntigravityHome defaults under GeminiHome (~/.gemini/antigravity); we mirror
 // that layout (gemini/antigravity) to exercise the gemini-vs-antigravity tier.
-func setHarnessHomes(t *testing.T, base string) (claude, gemini, codex, antigravity string) {
+func setHarnessHomes(t *testing.T, base string) (claude, gemini, codex, grok, antigravity string) {
 	t.Helper()
 	claude = filepath.Join(base, "claude")
 	gemini = filepath.Join(base, "gemini")
 	codex = filepath.Join(base, "codex")
+	grok = filepath.Join(base, "grok")
 	antigravity = filepath.Join(gemini, "antigravity")
 	t.Setenv("CLAUDE_HOME", claude)
 	t.Setenv("GEMINI_HOME", gemini)
 	t.Setenv("CODEX_HOME", codex)
+	t.Setenv("GROK_HOME", grok)
 	t.Setenv("ANTIGRAVITY_HOME", antigravity)
 	// Park opencode and pi homes somewhere harmless and out of the way so their
 	// predicates never accidentally claim a home-tier path.
 	t.Setenv("OPENCODE_HOME", filepath.Join(base, "opencode"))
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(base, "pi", "agent"))
-	return claude, gemini, codex, antigravity
+	return claude, gemini, codex, grok, antigravity
 }
 
 func TestHarness(t *testing.T) {
 	base := t.TempDir()
-	claude, gemini, codex, antigravity := setHarnessHomes(t, base)
+	claude, gemini, codex, grok, antigravity := setHarnessHomes(t, base)
 
 	// Real antigravity transcript dir for the predicate tier: a directory
 	// containing .system_generated/logs/transcript.jsonl satisfies IsSessionPath.
@@ -93,6 +95,11 @@ func TestHarness(t *testing.T) {
 			name: "codex sessions",
 			path: filepath.Join(codex, "sessions", "2026", "rollout.jsonl"),
 			want: "codex",
+		},
+		{
+			name: "grok sessions",
+			path: filepath.Join(grok, "sessions", "%2Fwork%2Fproject", "session-id", "updates.jsonl"),
+			want: "grok",
 		},
 		{
 			name: "gemini projects",

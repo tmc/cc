@@ -17,7 +17,7 @@ import (
 )
 
 // Harness reports which coding-agent harness produced the session at path,
-// one of "claude", "codex", "gemini", "opencode", "pi", "nac", or "antigravity".
+// one of "claude", "codex", "gemini", "grok", "opencode", "pi", "nac", or "antigravity".
 // It returns "otlp" for OpenTelemetry traces and "unknown" for unrecognized
 // paths. It classifies by path and performs only the I/O needed by the
 // format predicates. Claude and Codex entries can omit their source.
@@ -37,6 +37,11 @@ func Harness(path string) string {
 	}
 	if xh, _ := ccpaths.CodexHome(); under(abs, filepath.Join(xh, "sessions")) {
 		return "codex"
+	}
+	// TODO: add a grokread predicate after real session fixtures establish the
+	// record schema. Until then, Grok's documented sessions root is distinctive.
+	if xh, _ := ccpaths.GrokHome(); under(abs, filepath.Join(xh, "sessions")) {
+		return "grok"
 	}
 	if ch, _ := ccpaths.ClaudeHome(); under(abs, filepath.Join(ch, "projects")) {
 		return "claude"

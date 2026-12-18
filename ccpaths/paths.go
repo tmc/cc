@@ -118,6 +118,29 @@ func CodexHome() (string, error) {
 	return filepath.Join(home, ".codex"), nil
 }
 
+// GrokHome returns the base directory for Grok Build data, the directory that
+// holds the sessions/ tree.
+//
+// It uses GROK_HOME if set, otherwise defaults to ~/.grok. A leading "~" in
+// GROK_HOME is expanded to the home directory, matching Grok Build itself.
+func GrokHome() (string, error) {
+	if d := os.Getenv("GROK_HOME"); d != "" {
+		if d == "~" || strings.HasPrefix(d, "~/") {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", err
+			}
+			return filepath.Join(home, strings.TrimPrefix(d[1:], "/")), nil
+		}
+		return d, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".grok"), nil
+}
+
 // OpenCodeHome returns the base directory for opencode data.
 // It uses OPENCODE_HOME or $XDG_DATA_HOME/opencode, in that order, and
 // defaults to ~/.local/share/opencode.
