@@ -257,6 +257,7 @@ the full API.
 | [`cchandoff`](https://pkg.go.dev/github.com/tmc/cc/cmd/cchandoff) | Build a cross-tool handoff prompt from a prior session. |
 | [`ccimport`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccimport) | Convert Claude Code session JSONL into Gemini CLI chat format. |
 | [`ccmemory`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccmemory) | List and read Claude Code auto-memory files. |
+| [`specgate`](https://pkg.go.dev/github.com/tmc/cc/cmd/specgate) | Gate a spec on a fresh-context reviewer: fail until every blocker is resolved. |
 | [`ccconfig`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccconfig) | Manage Claude Code configuration. |
 
 ### Multi-agent coordination
