@@ -63,6 +63,22 @@ func ClaudeHome() (string, error) {
 	return filepath.Join(home, ".claude"), nil
 }
 
+// NACHome returns NAC_HOME, XDG_CONFIG_HOME/nac, or ~/.config/nac.
+// Relative environment paths are resolved against the working directory.
+// With no HOME environment variable, it returns the absolute .nac directory.
+func NACHome() (string, error) {
+	if h, ok := os.LookupEnv("NAC_HOME"); ok {
+		return filepath.Abs(h)
+	}
+	if h, ok := os.LookupEnv("XDG_CONFIG_HOME"); ok {
+		return filepath.Abs(filepath.Join(h, "nac"))
+	}
+	if home, ok := os.LookupEnv("HOME"); ok {
+		return filepath.Abs(filepath.Join(home, ".config", "nac"))
+	}
+	return filepath.Abs(".nac")
+}
+
 // GeminiHome returns the base directory for Gemini CLI data.
 // It uses GEMINI_HOME if set, otherwise defaults to ~/.gemini.
 func GeminiHome() (string, error) {
