@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,14 +11,24 @@ import (
 	"github.com/tmc/cc"
 )
 
+// maxSidechainHeaderLines bounds how many leading JSONL lines isSubagentSession
+// inspects when looking for isSidechain. Claude Code writes isSidechain on the
+// first user/assistant record (after at most a handful of preamble lines), so
+// capping avoids scanning multi-megabyte transcripts where the field is absent.
+const maxSidechainHeaderLines = 64
+
+var isSidechainKey = []byte(`"isSidechain"`)
+
 // isSubagentSession checks session relationships, not message parent IDs. Pi's
-// parentId links messages within a session; NAC and Antigravity embed agent work
-// in the parent transcript rather than exposing separate child sessions here.
+// parentId links messages within a session; NAC embeds agent work in the parent
+// transcript rather than exposing separate child sessions here.
 func isSubagentSession(m cc.IndexEntry) bool {
 	if m.IsSidechain {
 		return true
 	}
 	switch cc.Harness(m.FullPath) {
+	case "antigravity":
+		return antigravityIsSubagent(m.FullPath, antigravityConversationID(m))
 	case "codex":
 		h, ok := codexSessionHeader(m.FullPath)
 		return ok && h.subagent
@@ -38,11 +49,15 @@ func isSubagentSession(m cc.IndexEntry) bool {
 		defer f.Close()
 		sc := bufio.NewScanner(f)
 		sc.Buffer(make([]byte, 64*1024), cc.MaxLineSize)
-		for sc.Scan() {
+		for lines := 0; lines < maxSidechainHeaderLines && sc.Scan(); lines++ {
+			line := sc.Bytes()
+			if !bytes.Contains(line, isSidechainKey) {
+				continue
+			}
 			var header struct {
 				IsSidechain *bool `json:"isSidechain"`
 			}
-			if json.Unmarshal(sc.Bytes(), &header) == nil && header.IsSidechain != nil {
+			if json.Unmarshal(line, &header) == nil && header.IsSidechain != nil {
 				return *header.IsSidechain
 			}
 		}

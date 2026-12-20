@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -296,5 +298,203 @@ func TestCachePolicyChangesBeforeFlush(t *testing.T) {
 	}
 	if strings.Contains(string(data), "pendingsecret") {
 		t.Error("flushing an old snapshot wrote the opt-out secret")
+	}
+}
+
+func TestEntryCacheConcurrentFlush(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", home)
+	t.Setenv("CC_INDEX_REDACT", "false")
+	sessionCache = entryCache{}
+	t.Cleanup(func() { sessionCache = entryCache{} })
+
+	const n = 24
+	paths := make([]string, n)
+	for i := range n {
+		p := filepath.Join(home, fmt.Sprintf("sess-%02d.jsonl", i))
+		data := fmt.Sprintf("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"prompt %d\"}}\n", i)
+		writeFile(t, p, []byte(data))
+		paths[i] = p
+	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i, p := range paths {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = SummarizeFileCached(context.Background(), p)
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("SummarizeFileCached[%d]: %v", i, err)
+		}
+	}
+
+	// Reload from disk into a fresh cache and verify every summary persisted.
+	fresh := new(entryCache)
+	for i, p := range paths {
+		s, ok := fresh.getSummary(p, sessionStamp(p))
+		if !ok {
+			t.Errorf("summary %d (%s) missing after concurrent flush", i, p)
+			continue
+		}
+		if want := fmt.Sprintf("prompt %d", i); s.FirstPrompt != want {
+			t.Errorf("summary %d FirstPrompt = %q, want %q", i, s.FirstPrompt, want)
+		}
+	}
+}
+
+func TestAllIndexEntriesOpenCodeCached(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("XDG_CACHE_HOME", root)
+	t.Setenv("CC_INDEX_REDACT", "false")
+	t.Setenv("CLAUDE_HOME", filepath.Join(root, "claude-empty"))
+	t.Setenv("GEMINI_HOME", filepath.Join(root, "gemini-empty"))
+	t.Setenv("CODEX_HOME", filepath.Join(root, "codex-empty"))
+	t.Setenv("OPENCODE_HOME", filepath.Join(root, "opencode"))
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(root, "pi-empty"))
+	t.Setenv("ANTIGRAVITY_HOME", filepath.Join(root, "antigravity-empty"))
+	t.Setenv("CC_NAC_STORE", filepath.Join(root, "absent.db"))
+	sessionCache = entryCache{}
+	t.Cleanup(func() { sessionCache = entryCache{} })
+
+	sessionPath := filepath.Join(root, "opencode", "storage", "session", "proj", "ses_cached.json")
+	nowMS := time.Now().UnixMilli()
+	writeFile(t, sessionPath, []byte(fmt.Sprintf(`{"id":"ses_cached","directory":"/work/cached","time":{"created":%d,"updated":%d}}`, nowMS, nowMS)))
+	writeFile(t, filepath.Join(root, "opencode", "storage", "message", "ses_cached", "msg_1.json"), []byte(fmt.Sprintf(`{"id":"msg_1","sessionID":"ses_cached","role":"user","time":{"created":%d}}`, nowMS)))
+	writeFile(t, filepath.Join(root, "opencode", "storage", "part", "msg_1", "prt_1.json"), []byte(`{"id":"prt_1","sessionID":"ses_cached","messageID":"msg_1","type":"text","text":"cached opencode prompt"}`))
+
+	got, err := AllIndexEntries(24*time.Hour, "")
+	if err != nil {
+		t.Fatalf("AllIndexEntries: %v", err)
+	}
+	if len(got) != 1 || got[0].FirstPrompt != "cached opencode prompt" || got[0].MessageCount != 1 {
+		t.Fatalf("first AllIndexEntries = %+v", got)
+	}
+
+	// Verify entry landed in sessionCache on disk.
+	fresh := new(entryCache)
+	if e, ok := fresh.get(sessionPath, sessionStamp(sessionPath)); !ok || e.FirstPrompt != "cached opencode prompt" {
+		t.Fatalf("cached entry = %+v, ok=%v", e, ok)
+	}
+
+	// Adding a second message updates message/<id> dir mtime and invalidates cache.
+	time.Sleep(10 * time.Millisecond)
+	writeFile(t, filepath.Join(root, "opencode", "storage", "message", "ses_cached", "msg_2.json"), []byte(fmt.Sprintf(`{"id":"msg_2","sessionID":"ses_cached","role":"assistant","time":{"created":%d}}`, nowMS+1000)))
+	got, err = AllIndexEntries(24*time.Hour, "")
+	if err != nil {
+		t.Fatalf("second AllIndexEntries: %v", err)
+	}
+	if len(got) != 1 || got[0].MessageCount != 2 {
+		t.Fatalf("second AllIndexEntries = %+v, want MessageCount=2", got)
+	}
+}
+
+func TestSummarizeSkipsRedactionOnNonCandidateEntries(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", home)
+	t.Setenv("CC_INDEX_REDACT", "")
+	sessionCache = entryCache{}
+	t.Cleanup(func() { sessionCache = entryCache{} })
+
+	file := filepath.Join(home, "late-prompt.jsonl")
+	big := strings.Repeat("tool output payload line ", 20000) // ~500 KB
+	var b strings.Builder
+	// Preamble user message (skipped for FirstPrompt)
+	b.WriteString(`{"type":"user","message":{"role":"user","content":"<instructions>system preamble</instructions>"}}` + "\n")
+	// Meta user message (skipped for FirstPrompt)
+	b.WriteString(`{"type":"user","isMeta":true,"message":{"role":"user","content":"meta message"}}` + "\n")
+	// Assistant message with sensitive Read .env tool_use + large text
+	fmt.Fprintf(&b, `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":%q},{"type":"tool_use","id":"r1","name":"Read","input":{"file_path":".env"}}]}}`+"\n", big)
+	// Tool-result-only user message with large payload (skipped for FirstPrompt)
+	fmt.Fprintf(&b, `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"other","content":%q}]}}`+"\n", big)
+	// Actual FirstPrompt candidate referencing both the sensitive tool_result and an API key
+	b.WriteString(`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"r1","content":"envsecret"},{"type":"text","text":"real prompt sk-latecanary12345678901234567890"}]}}` + "\n")
+	writeFile(t, file, []byte(b.String()))
+
+	s, err := SummarizeFileCached(context.Background(), file)
+	if err != nil {
+		t.Fatalf("SummarizeFileCached: %v", err)
+	}
+	if strings.Contains(s.FirstPrompt, "envsecret") {
+		t.Errorf("FirstPrompt leaked withheld tool_result: %q", s.FirstPrompt)
+	}
+	if strings.Contains(s.FirstPrompt, "latecanary") || !strings.Contains(s.FirstPrompt, "[REDACTED_API_KEY]") {
+		t.Errorf("FirstPrompt did not redact API key: %q", s.FirstPrompt)
+	}
+	if !strings.Contains(s.FirstPrompt, "real prompt") {
+		t.Errorf("FirstPrompt = %q, want to contain %q", s.FirstPrompt, "real prompt")
+	}
+}
+
+func TestSummarizeFileCachedTailResumeParity(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", home)
+	t.Setenv("CC_INDEX_REDACT", "false")
+	sessionCache = entryCache{}
+	t.Cleanup(func() { sessionCache = entryCache{} })
+
+	file := filepath.Join(home, ".claude", "projects", "-work", "sess-tail.jsonl")
+	initial := strings.Join([]string{
+		`{"type":"user","sessionId":"sess-tail","cwd":"/work/a","timestamp":"2026-04-01T10:00:00Z","message":{"role":"user","content":"initial prompt"}}`,
+		`{"type":"assistant","sessionId":"sess-tail","cwd":"/work/a","timestamp":"2026-04-01T10:00:01Z","message":{"role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"working"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}`,
+		`{"type":"user","sessionId":"sess-tail","cwd":"/work/a","timestamp":"2026-04-01T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}`,
+	}, "\n") + "\n"
+	writeFile(t, file, []byte(initial))
+
+	first, err := SummarizeFileCached(context.Background(), file)
+	if err != nil {
+		t.Fatalf("first SummarizeFileCached: %v", err)
+	}
+	if first.TotalLines != 3 || first.UserMessages != 1 || first.AsstMessages != 1 || first.ToolUses != 1 {
+		t.Fatalf("first summary = %+v", first)
+	}
+
+	// Append new events (new cwd, custom-title, compact boundary, new model, tool_use, second user prompt).
+	appended := strings.Join([]string{
+		`{"type":"custom-title","sessionId":"sess-tail","customTitle":"Tail Title","timestamp":"2026-04-01T10:01:00Z"}`,
+		`{"type":"system","subtype":"compact_boundary","sessionId":"sess-tail","timestamp":"2026-04-01T10:01:01Z"}`,
+		`{"type":"user","sessionId":"sess-tail","cwd":"/work/b","timestamp":"2026-04-01T10:01:02Z","message":{"role":"user","content":"follow up"}}`,
+		`{"type":"assistant","sessionId":"sess-tail","cwd":"/work/b","timestamp":"2026-04-01T10:01:03Z","message":{"role":"assistant","model":"claude-opus-4-6","content":[{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"a.go"}},{"type":"tool_use","id":"t3","name":"Read","input":{"file_path":"b.go"}}]}}`,
+	}, "\n") + "\n"
+	f, err := os.OpenFile(file, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(appended); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	f.Close()
+
+	resumed, err := SummarizeFileCached(context.Background(), file)
+	if err != nil {
+		t.Fatalf("resumed SummarizeFileCached: %v", err)
+	}
+	entries, err := ReadFile(context.Background(), file)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	want := Summarize(file, entries)
+	if !reflect.DeepEqual(resumed, want) {
+		t.Fatalf("tail-resumed summary mismatch:\n got: %+v\nwant: %+v", resumed, want)
+	}
+
+	// Rewrite the file with a different prefix and larger size; must invalidate and re-parse from byte 0.
+	rewritten := strings.Repeat(`{"type":"user","sessionId":"sess-rewritten","cwd":"/work/c","timestamp":"2026-04-02T10:00:00Z","message":{"role":"user","content":"completely new session content padding"}}`+"\n", 20)
+	writeFile(t, file, []byte(rewritten))
+	rebuilt, err := SummarizeFileCached(context.Background(), file)
+	if err != nil {
+		t.Fatalf("rebuilt SummarizeFileCached: %v", err)
+	}
+	if rebuilt.SessionID != "sess-rewritten" || rebuilt.TotalLines != 20 || rebuilt.CWD != "/work/c" {
+		t.Fatalf("rebuilt summary = %+v, want sess-rewritten/20//work/c", rebuilt)
 	}
 }

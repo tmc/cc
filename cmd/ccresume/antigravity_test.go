@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/tmc/cc"
 )
 
 func TestSearchAntigravityIndex(t *testing.T) {
@@ -52,6 +54,7 @@ func TestSearchAntigravityIndex(t *testing.T) {
 		want        int
 	}{
 		{"agent text fragment", "ENT the request to inte", 24 * time.Hour, false, 1},
+		{"single word mid-word fragment", "egrat", 24 * time.Hour, false, 1},
 		{"user text", "read the brief", 24 * time.Hour, false, 1},
 		{"prefixed ID", "ag-" + id, 24 * time.Hour, false, 1},
 		{"outside time window", "Sent the request", time.Hour, false, 0},
@@ -78,5 +81,119 @@ func TestSearchAntigravityIndex(t *testing.T) {
 				t.Fatalf("resume command = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+func TestAntigravityFTSPrefilter(t *testing.T) {
+	const defaultDDL = `CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, user_body, agent_body, tokenize = 'unicode61 remove_diacritics 2')`
+	const customTokenChars = `CREATE VIRTUAL TABLE conversations_fts USING fts5(user_body, agent_body, tokenize = "unicode61 tokenchars '-_'")`
+
+	for _, tt := range []struct {
+		name  string
+		ddl   string
+		query string
+		want  string
+		ok    bool
+	}{
+		{"multiword mid-word", defaultDDL, "ENT the request to inte", `{user_body agent_body} : "the" "request" "to" "inte"*`, true},
+		{"single word", defaultDDL, "ccresume", "", false},
+		{"leading separator", defaultDDL, "/ccresume", `{user_body agent_body} : "ccresume"*`, true},
+		{"uuid", defaultDDL, "6583909a-e53c-48cb-baf2-c0613215986e", `{user_body agent_body} : "e53c" "48cb" "baf2" "c0613215986e"*`, true},
+		{"custom tokenchars disabled", customTokenChars, "a-b-c", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := antigravityFTSPrefilter(tt.ddl, tt.query)
+			if ok != tt.ok || got != tt.want {
+				t.Errorf("antigravityFTSPrefilter(%q) = (%q, %v), want (%q, %v)", tt.query, got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}
+
+func TestAntigravitySubagentDetection(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GEMINI_HOME", filepath.Join(home, ".gemini"))
+	root := filepath.Join(home, ".gemini", "antigravity-cli")
+	brain := filepath.Join(root, "brain")
+	if err := os.MkdirAll(brain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	const (
+		coordID      = "7554355a-0694-4550-a14a-f215b0b3acb0"
+		dbChildID    = "a34a72db-b167-4dad-a60f-77c7df03f8b6"
+		rosterOnlyID = "3074cd1a-8486-44c0-9285-9da1ae875c6f"
+	)
+	if _, err := db.Exec(`
+		CREATE TABLE conversation_summaries (
+			conversation_id TEXT PRIMARY KEY,
+			title TEXT NOT NULL DEFAULT '',
+			workspace_uris TEXT NOT NULL DEFAULT '[]',
+			last_modified_time TEXT NOT NULL DEFAULT '',
+			parent_conversation_id TEXT NOT NULL DEFAULT '',
+			nesting_depth INTEGER NOT NULL DEFAULT 0
+		);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(
+		"INSERT INTO conversation_summaries (conversation_id, parent_conversation_id, nesting_depth) VALUES (?, ?, ?), (?, ?, ?)",
+		coordID, "", 0,
+		dbChildID, coordID, 1,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add a swarm roster for rosterOnlyID (absent from the DB) to test the fallback.
+	rosterPath := filepath.Join(brain, coordID, ".system_generated", "swarm", "members.json")
+	writeTextFile(t, rosterPath, `{"members":{`+
+		`"coordinator":{"conversation_id":"`+coordID+`","role":"coordinator"},`+
+		`"worker-1":{"conversation_id":"`+rosterOnlyID+`","role":"worker"}`+
+		`}}`)
+
+	for _, tt := range []struct {
+		name string
+		id   string
+		want bool
+	}{
+		{"coordinator", coordID, false},
+		{"db child", dbChildID, true},
+		{"roster fallback worker", rosterOnlyID, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			entry := cc.IndexEntry{
+				SessionID: "ag-" + tt.id,
+				FullPath:  filepath.Join(brain, tt.id),
+			}
+			if got := isSubagentSession(entry); got != tt.want {
+				t.Fatalf("isSubagentSession(%s) = %v, want %v", tt.id, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAntigravityOccurrenceInfo(t *testing.T) {
+	home := t.TempDir()
+	sessionDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain", "ad154d21-b4a1-4788-9843-d20840173ea5")
+	transcript := filepath.Join(sessionDir, ".system_generated", "logs", "transcript.jsonl")
+	writeTextFile(t, transcript, ""+
+		`{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-19T19:32:15Z","content":"Load and follow the gists-sites skill"}`+"\n"+
+		`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-19T19:33:15Z","content":"Reading skill"}`+"\n"+
+		`{"step_index":2,"type":"PLANNER_RESPONSE","created_at":"2026-12-19T19:34:15Z","content":"Done"}`+"\n"+
+		`{"step_index":3,"type":"PLANNER_RESPONSE","created_at":"2026-12-19T19:35:15Z","content":"Published"}`+"\n",
+	)
+
+	spark, dense := occurrenceInfo("gists-sites", sessionDir, 8)
+	if dense != 25 {
+		t.Fatalf("dense = %d%%, want 25%%", dense)
+	}
+	if spark != "█▁▁▁▁▁▁▁" {
+		t.Fatalf("spark = %q, want %q", spark, "█▁▁▁▁▁▁▁")
 	}
 }

@@ -3,9 +3,12 @@ package ccgit
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 )
 
 // GitContext describes the git worktree at a given path.
@@ -18,26 +21,166 @@ type GitContext struct {
 	Branch       string `json:"branch,omitempty"`
 }
 
+type gitContextCacheEntry struct {
+	ctx        GitContext
+	err        error
+	headPath   string
+	headMod    time.Time
+	headSize   int64
+	dirMissing bool
+	dirMod     time.Time
+	cachedAt   time.Time
+}
+
+type gitContextCall struct {
+	done chan struct{}
+	ctx  GitContext
+	err  error
+}
+
+var gitContextCache struct {
+	mu       sync.Mutex
+	entries  map[string]gitContextCacheEntry
+	inflight map[string]*gitContextCall
+}
+
 // ResolveGitContext returns the GitContext for path. An empty path
 // resolves against the current working directory.
 func ResolveGitContext(path string) (GitContext, error) {
+	absDir, absErr := filepath.Abs(gitDirArg(path))
+	if absErr != nil {
+		return resolveGitContextUncached(path)
+	}
+	absDir = filepath.Clean(absDir)
+
+	gitContextCache.mu.Lock()
+	if ent, ok := gitContextCache.entries[absDir]; ok {
+		gitContextCache.mu.Unlock()
+		if gitContextCacheValid(absDir, ent) {
+			return ent.ctx, ent.err
+		}
+		gitContextCache.mu.Lock()
+	}
+	if call, ok := gitContextCache.inflight[absDir]; ok {
+		gitContextCache.mu.Unlock()
+		<-call.done
+		return call.ctx, call.err
+	}
+	if gitContextCache.inflight == nil {
+		gitContextCache.inflight = make(map[string]*gitContextCall)
+	}
+	call := &gitContextCall{done: make(chan struct{})}
+	gitContextCache.inflight[absDir] = call
+	gitContextCache.mu.Unlock()
+
+	ctx, err := resolveGitContextUncached(absDir)
+	call.ctx, call.err = ctx, err
+	close(call.done)
+
+	ent, cacheable := makeGitContextCacheEntry(absDir, ctx, err)
+	gitContextCache.mu.Lock()
+	delete(gitContextCache.inflight, absDir)
+	if cacheable {
+		if gitContextCache.entries == nil {
+			gitContextCache.entries = make(map[string]gitContextCacheEntry)
+		}
+		gitContextCache.entries[absDir] = ent
+	} else {
+		delete(gitContextCache.entries, absDir)
+	}
+	gitContextCache.mu.Unlock()
+
+	return ctx, err
+}
+
+func makeGitContextCacheEntry(absDir string, ctx GitContext, err error) (gitContextCacheEntry, bool) {
+	if err == nil {
+		// Unborn or detached HEAD can transition without modifying HEAD's
+		// mtime (e.g. first commit creates refs/heads/<branch>), so only
+		// cache resolved branch contexts.
+		if ctx.Branch == "" || ctx.GitDir == "" {
+			return gitContextCacheEntry{}, false
+		}
+		headPath := filepath.Join(ctx.GitDir, "HEAD")
+		fi, statErr := os.Stat(headPath)
+		if statErr != nil {
+			return gitContextCacheEntry{}, false
+		}
+		return gitContextCacheEntry{
+			ctx:      ctx,
+			headPath: headPath,
+			headMod:  fi.ModTime(),
+			headSize: fi.Size(),
+		}, true
+	}
+	fi, statErr := os.Stat(absDir)
+	if os.IsNotExist(statErr) {
+		return gitContextCacheEntry{
+			err:        err,
+			dirMissing: true,
+		}, true
+	}
+	if statErr != nil {
+		return gitContextCacheEntry{}, false
+	}
+	return gitContextCacheEntry{
+		err:      err,
+		dirMod:   fi.ModTime(),
+		cachedAt: time.Now(),
+	}, true
+}
+
+func gitContextCacheValid(absDir string, ent gitContextCacheEntry) bool {
+	if ent.err == nil {
+		if _, err := os.Stat(absDir); err != nil {
+			return false
+		}
+		fi, err := os.Stat(ent.headPath)
+		return err == nil && fi.ModTime().Equal(ent.headMod) && fi.Size() == ent.headSize
+	}
+	if ent.dirMissing {
+		_, err := os.Stat(absDir)
+		return os.IsNotExist(err)
+	}
+	if time.Since(ent.cachedAt) > 2*time.Second {
+		return false
+	}
+	fi, err := os.Stat(absDir)
+	if err != nil || !fi.ModTime().Equal(ent.dirMod) {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(absDir, ".git"))
+	return os.IsNotExist(err)
+}
+
+func resolveGitContextUncached(path string) (GitContext, error) {
 	var ctx GitContext
-	top, err := gitRevParse(path, "--show-toplevel")
+	out, err := gitRevParse(path, "--show-toplevel", "--git-dir", "--git-common-dir", "--abbrev-ref", "HEAD")
+	if err == nil {
+		lines := strings.Split(out, "\n")
+		if len(lines) == 4 {
+			ctx.WorktreePath = strings.TrimSpace(lines[0])
+			ctx.GitDir = absoluteGitPath(path, strings.TrimSpace(lines[1]))
+			ctx.GitCommonDir = absoluteGitPath(path, strings.TrimSpace(lines[2]))
+			if branch := strings.TrimSpace(lines[3]); branch != "HEAD" {
+				ctx.Branch = branch
+			}
+			return ctx, nil
+		}
+	}
+	// Fallback for unborn HEAD (freshly initialized repo with no commits),
+	// where --abbrev-ref HEAD fails even though the worktree paths exist.
+	out, err = gitRevParse(path, "--show-toplevel", "--git-dir", "--git-common-dir")
 	if err != nil {
 		return ctx, err
 	}
-	ctx.WorktreePath = top
-	if ctx.GitDir, err = gitRevParse(path, "--git-dir"); err != nil {
-		return ctx, err
+	lines := strings.Split(out, "\n")
+	if len(lines) != 3 {
+		return ctx, fmt.Errorf("git rev-parse: unexpected output %q", out)
 	}
-	if ctx.GitCommonDir, err = gitRevParse(path, "--git-common-dir"); err != nil {
-		return ctx, err
-	}
-	ctx.GitDir = absoluteGitPath(path, ctx.GitDir)
-	ctx.GitCommonDir = absoluteGitPath(path, ctx.GitCommonDir)
-	if branch, err := gitRevParse(path, "--abbrev-ref", "HEAD"); err == nil && branch != "HEAD" {
-		ctx.Branch = branch
-	}
+	ctx.WorktreePath = strings.TrimSpace(lines[0])
+	ctx.GitDir = absoluteGitPath(path, strings.TrimSpace(lines[1]))
+	ctx.GitCommonDir = absoluteGitPath(path, strings.TrimSpace(lines[2]))
 	return ctx, nil
 }
 

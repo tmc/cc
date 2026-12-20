@@ -29,6 +29,34 @@ func (t *Transcript) JSON(raw json.RawMessage) (json.RawMessage, Counts) {
 	return t.Redactor.json(raw, t.withhold)
 }
 
+// ObserveToolUse records a normalized tool_use block so a later tool_result
+// with the same ID can be withheld without redacting the calling message.
+func (t *Transcript) ObserveToolUse(session, agent, id, name string, input json.RawMessage) {
+	if t == nil || id == "" {
+		return
+	}
+	key := toolCallID{session, agent, id}
+	switch strings.ToLower(name) {
+	case "read", "view", "read_file", "bash", "exec_command", "shell", "run_shell_command", "run_command":
+	default:
+		delete(t.calls, key)
+		return
+	}
+	var m map[string]any
+	if len(input) > 0 {
+		_ = json.Unmarshal(input, &m)
+	}
+	rule := toolRule(t.Redactor.rules(), map[string]any{"name": name, "input": m})
+	if rule == "" {
+		delete(t.calls, key)
+		return
+	}
+	if t.calls == nil {
+		t.calls = make(map[toolCallID]string)
+	}
+	t.calls[key] = rule
+}
+
 func (t *Transcript) withhold(v any, counts Counts) {
 	entry, _ := v.(map[string]any)
 	message, _ := entry["message"].(map[string]any)

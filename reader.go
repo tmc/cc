@@ -333,11 +333,12 @@ func (r *Reader) first() (Entry, bool) {
 
 // A lineDecoder tracks the tool calls of a native Antigravity stream.
 type lineDecoder struct {
-	ag    antigravityread.StepDecoder
-	pi    piread.Decoder
-	steps int
-	codex bool // the last line was a native Codex envelope
-	fork  codexFork
+	ag          antigravityread.StepDecoder
+	pi          piread.Decoder
+	steps       int
+	codex       bool // the last line was a native Codex envelope
+	summaryOnly bool // skip persisted-output disk reads and unused raw clones
+	fork        codexFork
 }
 
 func decodeEntryLine(line []byte) (Entry, bool) {
@@ -414,19 +415,21 @@ func (d *lineDecoder) decode(line []byte) (Entry, bool) {
 		}
 		return entry, ok
 	}
-	// Preserve the extra fields of structured Claude control records. In
-	// normalized JSONL Data already holds the original, so re-reading a
-	// stream never wraps it in another copy of the same record.
-	if len(decoded.Data) == 0 {
-		switch decoded.Type {
-		case "api-request", "api-request-shape", "data-flow-records", "data-flow-incomplete",
-			"cost-state", "file-history-delta", "derived-from", "continued-in", "tools-used",
-			"fork-context-ref", "started", "result", "failed":
-			decoded.Data = bytes.Clone(line)
+	if !d.summaryOnly {
+		// Preserve the extra fields of structured Claude control records. In
+		// normalized JSONL Data already holds the original, so re-reading a
+		// stream never wraps it in another copy of the same record.
+		if len(decoded.Data) == 0 {
+			switch decoded.Type {
+			case "api-request", "api-request-shape", "data-flow-records", "data-flow-incomplete",
+				"cost-state", "file-history-delta", "derived-from", "continued-in", "tools-used",
+				"fork-context-ref", "started", "result", "failed":
+				decoded.Data = bytes.Clone(line)
+			}
 		}
+		resolvePersistedOutput(&decoded.Entry)
+		fillVirtualResults(&decoded.Entry)
 	}
-	resolvePersistedOutput(&decoded.Entry)
-	fillVirtualResults(&decoded.Entry)
 	return decoded.Entry, true
 }
 
@@ -839,6 +842,27 @@ func summarizeFile(ctx context.Context, path string, t *ccredact.Transcript) (Se
 	sum := newSummarizer(path)
 	sum.transcript = t
 	reader := NewReader(ctx, f)
+	reader.decoder.summaryOnly = true
+	for reader.Next() {
+		sum.add(reader.Entry())
+	}
+	if err := reader.Err(); err != nil {
+		return SessionSummary{}, err
+	}
+	return sum.s, nil
+}
+
+// summarizeFileTail folds the appended byte range [startOffset, endOffset) of f
+// into prev. Callers must ensure startOffset sits on a newline boundary and the
+// file prefix has not changed.
+func summarizeFileTail(ctx context.Context, f *os.File, prev SessionSummary, startOffset, endOffset int64) (SessionSummary, error) {
+	if _, err := f.Seek(startOffset, io.SeekStart); err != nil {
+		return SessionSummary{}, err
+	}
+	sum := newSummarizerFrom(prev)
+	reader := NewReader(ctx, io.LimitReader(f, endOffset-startOffset))
+	reader.decoder.summaryOnly = true
+	reader.currentSessionID = prev.SessionID
 	for reader.Next() {
 		sum.add(reader.Entry())
 	}
@@ -858,6 +882,18 @@ type summarizer struct {
 
 func newSummarizer(file string) *summarizer {
 	return &summarizer{s: SessionSummary{File: file}, seenCWDs: map[string]bool{}}
+}
+
+func newSummarizerFrom(s SessionSummary) *summarizer {
+	seen := make(map[string]bool, len(s.DistinctCWDs))
+	for _, cwd := range s.DistinctCWDs {
+		seen[cwd] = true
+	}
+	return &summarizer{
+		s:        s,
+		seenCWDs: seen,
+		primary:  s.SessionID != "",
+	}
 }
 
 func (sum *summarizer) add(e Entry) {
@@ -928,24 +964,28 @@ func (sum *summarizer) add(e Entry) {
 	if e.Type == "system" && e.Subtype == "compact_boundary" {
 		s.Compactions++
 	}
-	message := e.Message
-	if sum.transcript != nil && s.FirstPrompt == "" {
-		projected, err := indexredact.Entry(sum.transcript, e)
-		if err != nil {
-			s.FirstPrompt = "[redacted:withheld]"
-		} else {
-			message = projected.Message
-		}
-	}
+	redactedCandidate := false
 	if e.Message != nil && !e.IsCompactSummary && e.Type != "api-request-blob" {
 		switch e.Message.Role {
 		case "user":
-			if e.Message.IsToolResultOnly() {
+			if len(e.Message.Content) > 0 && e.Message.Content[0] != '"' &&
+				bytes.Contains(e.Message.Content, []byte(`"tool_result"`)) &&
+				e.Message.IsToolResultOnly() {
 				break
 			}
 			s.UserMessages++
 			if !child && s.FirstPrompt == "" && !e.IsMeta && !IsHarnessPreamble(e.Message.TextContent()) {
-				s.FirstPrompt = collapseWhitespace(message.TextContent(), 200)
+				if sum.transcript != nil {
+					redactedCandidate = true
+					projected, err := indexredact.Entry(sum.transcript, e)
+					if err != nil {
+						s.FirstPrompt = "[redacted:withheld]"
+					} else {
+						s.FirstPrompt = collapseWhitespace(projected.Message.TextContent(), 200)
+					}
+				} else {
+					s.FirstPrompt = collapseWhitespace(e.Message.TextContent(), 200)
+				}
 			}
 		case "assistant":
 			// A virtual entry records a tool call made from a code-mode
@@ -959,15 +999,20 @@ func (sum *summarizer) add(e Entry) {
 				}
 			}
 			// Count tool uses.
-			var blocks []ContentBlock
-			if json.Unmarshal(e.Message.Content, &blocks) == nil {
-				for _, b := range blocks {
-					if b.Type == "tool_use" {
-						s.ToolUses++
+			if bytes.Contains(e.Message.Content, []byte(`"tool_use"`)) {
+				var blocks []ContentBlock
+				if json.Unmarshal(e.Message.Content, &blocks) == nil {
+					for _, b := range blocks {
+						if b.Type == "tool_use" {
+							s.ToolUses++
+						}
 					}
 				}
 			}
 		}
+	}
+	if sum.transcript != nil && s.FirstPrompt == "" && !redactedCandidate {
+		indexredact.ObserveEntry(sum.transcript, e)
 	}
 }
 

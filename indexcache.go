@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/tmc/cc/internal/antigravityread"
 	"github.com/tmc/cc/internal/indexredact"
 	"github.com/tmc/cc/internal/nacread"
+	"github.com/tmc/cc/internal/opencoderead"
 )
 
 // Building an index entry for a harness without its own index file means
@@ -28,12 +30,15 @@ import (
 // entry was derived from, so a session is parsed once and then only again when
 // its transcript changes.
 type entryCache struct {
-	mu sync.Mutex
+	mu      sync.Mutex
+	flushMu sync.Mutex // serializes disk flushes without blocking in-memory get/put
 	cacheFormat
-	path     string
-	revision os.FileInfo // inode of the cache snapshot; each write renames a new file
-	redactor *ccredact.Redactor
-	dirty    bool
+	path       string
+	revision   os.FileInfo // inode of the cache snapshot; each write renames a new file
+	redactor   *ccredact.Redactor
+	dirty      bool
+	dirtyGen   uint64
+	flushedGen uint64
 }
 
 type cachedEntry struct {
@@ -42,8 +47,11 @@ type cachedEntry struct {
 }
 
 type cachedSummary struct {
-	Stamp   string         `json:"stamp"`
-	Summary SessionSummary `json:"summary"`
+	Stamp      string         `json:"stamp"`
+	Version    int            `json:"version,omitempty"`
+	Offset     int64          `json:"offset,omitempty"`
+	PrefixHash string         `json:"prefixHash,omitempty"`
+	Summary    SessionSummary `json:"summary"`
 }
 
 // cacheFormat is the on-disk layout. Renaming the file discards every record,
@@ -134,6 +142,7 @@ func (c *entryCache) put(key, stamp string, entry IndexEntry) IndexEntry {
 	}
 	c.Entries[indexredact.SourceKey(key)] = record
 	c.dirty = true
+	c.dirtyGen++
 	e.SessionID, e.FullPath, e.ProjectPath = entry.SessionID, entry.FullPath, entry.ProjectPath
 	return e
 }
@@ -280,16 +289,86 @@ func (c *entryCache) read(mode string) error {
 	return nil
 }
 
+// flush writes pending updates to disk. Concurrent callers coalesce: while one
+// goroutine marshals and writes a snapshot under flushMu, other goroutines can
+// continue reading and staging updates under mu and share the next flush.
 func (c *entryCache) flush() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if !c.dirty {
+		c.mu.Unlock()
+		return
+	}
+	targetGen := c.dirtyGen
+	c.mu.Unlock()
+
+	c.flushMu.Lock()
+	defer c.flushMu.Unlock()
+
+	c.mu.Lock()
+	if !c.dirty || c.flushedGen >= targetGen {
+		c.mu.Unlock()
 		return
 	}
 	// A change of policy discards pending records from the previous mode.
-	if c.load() && c.dirty {
-		_ = c.save() // a cache miss only costs a reparse
+	if !c.load() || !c.dirty {
+		c.mu.Unlock()
+		return
 	}
+	gen := c.dirtyGen
+	path := c.path
+	rev := c.revision
+	snap := cacheFormat{
+		Mode:      c.Mode,
+		Entries:   maps.Clone(c.Entries),
+		Summaries: maps.Clone(c.Summaries),
+	}
+	c.mu.Unlock()
+
+	newRev, stale, err := writeSnapshot(path, rev, &snap)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if stale {
+		if c.path == path && sameCacheFile(c.revision, rev) {
+			c.path, c.dirty = "", false
+		}
+		return
+	}
+	if err == nil && c.path == path && sameCacheFile(c.revision, rev) {
+		c.revision = newRev
+		c.flushedGen = gen
+		if c.dirtyGen == gen {
+			c.dirty = false
+		}
+	}
+}
+
+func writeSnapshot(path string, rev os.FileInfo, snap *cacheFormat) (newRev os.FileInfo, stale bool, err error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, false, err
+	}
+	lock, err := lockCache(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer lock.Close()
+	info, err := os.Stat(path)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, false, err
+	}
+	if !sameCacheFile(info, rev) {
+		return nil, true, nil
+	}
+	pruneFormat(snap)
+	data, err := json.Marshal(snap)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := ccfs.WriteFileAtomic(path, data, 0o600); err != nil {
+		return nil, false, err
+	}
+	newRev, err = os.Stat(path)
+	return newRev, false, err
 }
 
 // save publishes the snapshot if no other process has replaced it since it
@@ -373,6 +452,8 @@ func updateSessionCache(paths []string) error {
 		return err
 	}
 	c := &sessionCache
+	c.flushMu.Lock()
+	defer c.flushMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, err := os.Stat(path); os.IsNotExist(err) {
@@ -430,19 +511,23 @@ func updateSessionCache(paths []string) error {
 
 // prune drops records for sessions that no longer exist once the cache grows large.
 func (c *entryCache) prune() {
+	pruneFormat(&c.cacheFormat)
+}
+
+func pruneFormat(f *cacheFormat) {
 	const maxRecords = 10000
-	if len(c.Entries)+len(c.Summaries) <= maxRecords {
+	if len(f.Entries)+len(f.Summaries) <= maxRecords {
 		return
 	}
 	home, _ := os.UserHomeDir()
-	for k, e := range c.Entries {
+	for k, e := range f.Entries {
 		if _, err := os.Stat(sessionSource(expandCacheHome(e.Entry.FullPath, home))); err != nil {
-			delete(c.Entries, k)
+			delete(f.Entries, k)
 		}
 	}
-	for k, s := range c.Summaries {
+	for k, s := range f.Summaries {
 		if _, err := os.Stat(sessionSource(expandCacheHome(s.Summary.File, home))); err != nil {
-			delete(c.Summaries, k)
+			delete(f.Summaries, k)
 		}
 	}
 }
@@ -454,27 +539,34 @@ func sessionStamp(path string) string {
 	if store, _, ok := nacread.Split(path); ok {
 		return stampFiles(store, store+"-wal")
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return ""
-	}
 	var s string
-	chunks := antigravityread.ChunkDir(path)
-	if chunks == "" && info.IsDir() {
-		logs := filepath.Join(path, ".system_generated", "logs")
-		s = stampFiles(filepath.Join(logs, "transcript.jsonl"), filepath.Join(logs, "transcript_full.jsonl"))
-		if s == "" {
-			transcript, _ := antigravityread.TranscriptFile(path)
-			chunks = antigravityread.ChunkDir(transcript)
+	if db, _, ok := opencoderead.DatabasePath(path); ok {
+		s = stampFiles(db, db+"-wal")
+	} else {
+		info, err := os.Stat(path)
+		if err != nil {
+			return ""
 		}
-	} else if chunks == "" {
-		s = stampFiles(path)
-	}
-	if chunks != "" {
-		files, _ := os.ReadDir(chunks)
-		for _, f := range files {
-			if filepath.Ext(f.Name()) == ".jsonl" {
-				s += stampFiles(filepath.Join(chunks, f.Name()))
+		chunks := antigravityread.ChunkDir(path)
+		if chunks == "" && info.IsDir() {
+			logs := filepath.Join(path, ".system_generated", "logs")
+			s = stampFiles(filepath.Join(logs, "transcript.jsonl"), filepath.Join(logs, "transcript_full.jsonl"))
+			if s == "" {
+				transcript, _ := antigravityread.TranscriptFile(path)
+				chunks = antigravityread.ChunkDir(transcript)
+			}
+		} else if chunks == "" {
+			s = stampFiles(path)
+			if msgDir := opencoderead.MessageDir(path); msgDir != "" {
+				s += stampFiles(msgDir)
+			}
+		}
+		if chunks != "" {
+			files, _ := os.ReadDir(chunks)
+			for _, f := range files {
+				if filepath.Ext(f.Name()) == ".jsonl" {
+					s += stampFiles(filepath.Join(chunks, f.Name()))
+				}
 			}
 		}
 	}
@@ -504,13 +596,142 @@ func SummarizeFileCached(ctx context.Context, path string) (SessionSummary, erro
 		s.GitContext = ccgit.GitContext{} // legacy records may include resolved metadata
 		return s, nil
 	}
+	if s, ok, err := summarizeClaudeTailCached(ctx, path); err != nil {
+		return s, err
+	} else if ok {
+		return s, nil
+	}
 	s, err := summarizeFile(ctx, path, cacheTranscript())
 	if err != nil {
 		return s, err
 	}
-	s = sessionCache.putSummary(path, stamp, s)
+	var offset int64
+	var prefixHash string
+	var version int
+	if isAppendableClaudeJSONL(path) {
+		offset, prefixHash, stamp = claudeTailMeta(path, stamp)
+		if offset > 0 {
+			version = sessionVersion
+		}
+	}
+	s = sessionCache.putSummaryMeta(path, stamp, s, offset, prefixHash, version)
 	sessionCache.flush()
 	return s, nil
+}
+
+func isAppendableClaudeJSONL(path string) bool {
+	return Harness(path) == "claude" && nativeSession(path) == "" && strings.HasSuffix(path, ".jsonl")
+}
+
+func filePrefixHash(f *os.File, size int64) string {
+	if size <= 0 {
+		return ""
+	}
+	n := min(size, int64(4096))
+	buf := make([]byte, n)
+	got, err := f.ReadAt(buf, 0)
+	if err != nil && err != io.EOF || got == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(buf[:got]))
+}
+
+func fileEndsWithNewline(f *os.File, offset int64) bool {
+	if offset <= 0 {
+		return false
+	}
+	var b [1]byte
+	n, err := f.ReadAt(b[:], offset-1)
+	return (err == nil || err == io.EOF) && n == 1 && b[0] == '\n'
+}
+
+func claudeStamp(path string, info os.FileInfo) string {
+	s := fmt.Sprintf("%s:%d:%d;", filepath.Base(path), info.Size(), info.ModTime().UnixNano())
+	if sessionVersion > 0 {
+		s += fmt.Sprintf("v%d;", sessionVersion)
+	}
+	return s
+}
+
+func claudeTailMeta(path, fallbackStamp string) (offset int64, prefixHash, stamp string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, "", fallbackStamp
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+		return 0, "", fallbackStamp
+	}
+	stamp = claudeStamp(path, info)
+	if !fileEndsWithNewline(f, info.Size()) {
+		return 0, "", stamp
+	}
+	return info.Size(), filePrefixHash(f, info.Size()), stamp
+}
+
+// summarizeClaudeTailCached incrementally folds newly appended lines into a
+// previously cached Claude JSONL summary when the file grew with an unchanged
+// prefix and FirstPrompt is already finalized.
+func summarizeClaudeTailCached(ctx context.Context, path string) (SessionSummary, bool, error) {
+	if !isAppendableClaudeJSONL(path) {
+		return SessionSummary{}, false, nil
+	}
+	prev, prevOffset, prevPrefix, ok := sessionCache.getResumeSummary(path)
+	if !ok {
+		return SessionSummary{}, false, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return SessionSummary{}, false, nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= prevOffset {
+		return SessionSummary{}, false, nil
+	}
+	if !fileEndsWithNewline(f, prevOffset) || filePrefixHash(f, info.Size()) != prevPrefix {
+		return SessionSummary{}, false, nil
+	}
+	endOffset := info.Size()
+	s, err := summarizeFileTail(ctx, f, prev, prevOffset, endOffset)
+	if err != nil {
+		return SessionSummary{}, false, err
+	}
+	nextOffset := int64(0)
+	if fileEndsWithNewline(f, endOffset) {
+		nextOffset = endOffset
+	}
+	s = sessionCache.putSummaryMeta(path, claudeStamp(path, info), s, nextOffset, prevPrefix, sessionVersion)
+	sessionCache.flush()
+	return s, true, nil
+}
+
+func (c *entryCache) getResumeSummary(key string) (SessionSummary, int64, string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.load() {
+		return SessionSummary{}, 0, "", false
+	}
+	record, ok := c.Summaries[indexredact.SourceKey(key)]
+	if !ok || record.Stamp == "" || record.Version != sessionVersion || record.Offset <= 0 || record.PrefixHash == "" {
+		return SessionSummary{}, 0, "", false
+	}
+	if record.Summary.SessionID == "" || record.Summary.FirstPrompt == "" {
+		return SessionSummary{}, 0, "", false
+	}
+	s := record.Summary
+	s.File = key
+	s.GitContext = ccgit.GitContext{}
+	s.DistinctCWDs = slices.Clone(s.DistinctCWDs)
+	s.ModelHistory = slices.Clone(s.ModelHistory)
+	if c.redactor != nil {
+		s.CWD = expandCacheHome(s.CWD, c.redactor.Home)
+		for i, path := range s.DistinctCWDs {
+			s.DistinctCWDs[i] = expandCacheHome(path, c.redactor.Home)
+		}
+	}
+	return s, record.Offset, record.PrefixHash, true
 }
 
 func (c *entryCache) getSummary(key, stamp string) (SessionSummary, bool) {
@@ -525,9 +746,10 @@ func (c *entryCache) getSummary(key, stamp string) (SessionSummary, bool) {
 	}
 	s := record.Summary
 	s.File = key
+	s.DistinctCWDs = slices.Clone(s.DistinctCWDs)
+	s.ModelHistory = slices.Clone(s.ModelHistory)
 	if c.redactor != nil {
 		s.CWD = expandCacheHome(s.CWD, c.redactor.Home)
-		s.DistinctCWDs = slices.Clone(s.DistinctCWDs)
 		for i, path := range s.DistinctCWDs {
 			s.DistinctCWDs[i] = expandCacheHome(path, c.redactor.Home)
 		}
@@ -536,21 +758,33 @@ func (c *entryCache) getSummary(key, stamp string) (SessionSummary, bool) {
 }
 
 func (c *entryCache) putSummary(key, stamp string, s SessionSummary) SessionSummary {
+	return c.putSummaryMeta(key, stamp, s, 0, "", 0)
+}
+
+func (c *entryCache) putSummaryMeta(key, stamp string, s SessionSummary, offset int64, prefixHash string, version int) SessionSummary {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if stamp == "" || !c.load() {
 		return s
 	}
 	safe := protectSummary(c.redactor, s)
-	record := cachedSummary{Stamp: cacheStamp(stamp), Summary: safe}
+	record := cachedSummary{
+		Stamp:      cacheStamp(stamp),
+		Version:    version,
+		Offset:     offset,
+		PrefixHash: prefixHash,
+		Summary:    safe,
+	}
 	if r := c.redactor; r != nil {
 		match := func(path, stored string) bool { return path == expandCacheHome(stored, r.Home) }
 		if s.SessionID != safe.SessionID || !match(s.CWD, safe.CWD) || !slices.EqualFunc(s.DistinctCWDs, safe.DistinctCWDs, match) {
 			record.Stamp = "" // the original paths are needed to resume
+			record.Offset = 0
 		}
 	}
 	c.Summaries[indexredact.SourceKey(key)] = record
 	c.dirty = true
+	c.dirtyGen++
 	safe.SessionID, safe.File, safe.CWD, safe.DistinctCWDs = s.SessionID, s.File, s.CWD, s.DistinctCWDs
 	return safe
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/pprof"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,8 +51,10 @@ var (
 	sortFlag      = flag.String("sort", "relevance", "Order matches by relevance or recency")
 	infoFlag      = flag.Bool("info", false, "Annotate each resume line with session name, size, an occurrence sparkline, and running state (implies -show-is-running)")
 	runningFlag   = flag.Bool("show-is-running", false, "Annotate each resume line whose session is already running as a process")
-	infoLineFlag  = flag.Bool("info-line", false, "Print the -info annotation on its own line under each resume command (implies -info)")
-	noColorFlag   = flag.Bool("no-color", false, "Disable ANSI color in -info annotations")
+	infoLineFlag   = flag.Bool("info-line", false, "Print the -info annotation on its own line under each resume command (implies -info)")
+	noColorFlag    = flag.Bool("no-color", false, "Disable ANSI color in -info annotations")
+	cpuProfileFlag = flag.String("cpuprofile", "", "Write CPU profile to file")
+	memProfileFlag = flag.String("memprofile", "", "Write memory profile to file")
 )
 
 const (
@@ -93,7 +97,39 @@ func main() {
 	if *infoFlag {
 		*runningFlag = true
 	}
-	if err := run(); err != nil {
+	var stopCPU func()
+	if *cpuProfileFlag != "" {
+		f, err := os.Create(*cpuProfileFlag)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ccresume: create cpu profile: %v\n", err)
+			os.Exit(1)
+		}
+		if err := pprof.StartCPUProfile(f); err != nil {
+			_ = f.Close()
+			fmt.Fprintf(os.Stderr, "ccresume: start cpu profile: %v\n", err)
+			os.Exit(1)
+		}
+		stopCPU = func() {
+			pprof.StopCPUProfile()
+			_ = f.Close()
+		}
+	}
+	err := run()
+	if stopCPU != nil {
+		stopCPU()
+	}
+	if *memProfileFlag != "" {
+		if f, merr := os.Create(*memProfileFlag); merr != nil {
+			fmt.Fprintf(os.Stderr, "ccresume: create mem profile: %v\n", merr)
+		} else {
+			runtime.GC()
+			if werr := pprof.WriteHeapProfile(f); werr != nil {
+				fmt.Fprintf(os.Stderr, "ccresume: write mem profile: %v\n", werr)
+			}
+			_ = f.Close()
+		}
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "ccresume: %v\n", err)
 		os.Exit(1)
 	}
@@ -234,7 +270,12 @@ func run() error {
 
 	// Resolving a match decodes its whole transcript (cc.SummarizeFile), which
 	// for large sessions dominates the run time. Resolve concurrently, bounded
-	// so a wide match set doesn't saturate memory.
+	// so a wide match set doesn't saturate memory. Batch occurrence counting in
+	// one rg pass first to avoid spawning an rg subprocess per match.
+	var precounted map[string]int
+	if len(matches) > 1 && query != "" {
+		precounted = batchCountFileOccurrences(query, matches)
+	}
 	resolved := make([]resolvedMatch, len(matches))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
@@ -244,7 +285,7 @@ func run() error {
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			resolved[i] = resolveMatch(query, m)
+			resolved[i] = resolveMatchWithCount(query, m, precounted)
 		}()
 	}
 	wg.Wait()
@@ -365,10 +406,10 @@ func cleanHarness(harness string) (string, error) {
 func filterMatches(matches []cc.IndexEntry, dir, harness string) []cc.IndexEntry {
 	out := matches[:0]
 	for _, m := range matches {
-		if !*subagentsFlag && isSubagentSession(m) {
+		if harness != "" && cc.Harness(m.FullPath) != harness {
 			continue
 		}
-		if harness != "" && cc.Harness(m.FullPath) != harness {
+		if !*subagentsFlag && isSubagentSession(m) {
 			continue
 		}
 		if dir != "" && !matchDirectory(m, dir) {
@@ -431,19 +472,36 @@ func sortIndexMatches(query string, matches []cc.IndexEntry, curGitCommonDir str
 	// index-metadata count. This keeps the -1/--paths ordering consistent with
 	// the default sort, which ranks by occurrences before the cwd tiebreaker.
 	counts := make([]int, len(matches))
+	var needFile []cc.IndexEntry
+	for i, m := range matches {
+		if n := countIndexOccurrences(query, m); n > 0 {
+			counts[i] = n
+		} else {
+			needFile = append(needFile, m)
+		}
+	}
+	var precounted map[string]int
+	if len(needFile) > 1 && query != "" {
+		precounted = batchCountFileOccurrences(query, needFile)
+	}
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
 	for i, m := range matches {
+		if counts[i] > 0 {
+			continue
+		}
+		if precounted != nil {
+			if n, ok := precounted[rawSessionPath(m.FullPath)]; ok && !hasSplitTranscript(m.FullPath) {
+				counts[i] = n
+				continue
+			}
+		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			n := countIndexOccurrences(query, m)
-			if n == 0 {
-				n = countFileOccurrences(query, m.FullPath)
-			}
-			counts[i] = n
+			counts[i] = countFileOccurrences(query, m.FullPath)
 		}()
 	}
 	wg.Wait()
@@ -477,6 +535,10 @@ type resolvedMatch struct {
 }
 
 func resolveMatch(query string, m cc.IndexEntry) resolvedMatch {
+	return resolveMatchWithCount(query, m, nil)
+}
+
+func resolveMatchWithCount(query string, m cc.IndexEntry, precounted map[string]int) resolvedMatch {
 	r := resolvedMatch{entry: m, target: m.ProjectPath}
 	r.occurrences = countIndexOccurrences(query, m)
 	summary, err := cc.SummarizeFileCached(context.Background(), m.FullPath)
@@ -492,7 +554,17 @@ func resolveMatch(query string, m cc.IndexEntry) resolvedMatch {
 		}
 	}
 	r.summary = summary
-	if n := countFileOccurrences(query, m.FullPath); n > r.occurrences {
+	var n int
+	if precounted != nil && !hasSplitTranscript(m.FullPath) {
+		if c, ok := precounted[rawSessionPath(m.FullPath)]; ok {
+			n = c
+		} else {
+			n = countFileOccurrences(query, m.FullPath)
+		}
+	} else {
+		n = countFileOccurrences(query, m.FullPath)
+	}
+	if n > r.occurrences {
 		r.occurrences = n
 	}
 	if target := matchingWorkspace(query, m.FullPath); target != "" {
@@ -650,6 +722,111 @@ func rgCountMatches(query, path string) (int, bool) {
 	return n, true
 }
 
+// batchCountFileOccurrences runs rg --count-matches across multiple non-split
+// session files in parallel batches, returning a map from rawSessionPath to
+// match count for every file rg successfully counted. Files missing from the
+// map fall back to countFileOccurrences individually.
+func batchCountFileOccurrences(query string, matches []cc.IndexEntry) map[string]int {
+	if query == "" || len(matches) == 0 {
+		return nil
+	}
+	var paths []string
+	seen := make(map[string]bool, len(matches))
+	for _, m := range matches {
+		if hasSplitTranscript(m.FullPath) {
+			continue
+		}
+		p := rawSessionPath(m.FullPath)
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		paths = append(paths, p)
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	const batchSize = 200
+	var batches [][]string
+	for len(paths) > 0 {
+		n := batchSize
+		if len(paths) < n {
+			n = len(paths)
+		}
+		batches = append(batches, paths[:n])
+		paths = paths[n:]
+	}
+	results := make([]map[string]int, len(batches))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for i, batch := range batches {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			results[i] = rgCountMatchesBatch(query, batch)
+		}()
+	}
+	wg.Wait()
+	out := make(map[string]int, len(seen))
+	for _, r := range results {
+		for k, v := range r {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func rgCountMatchesBatch(query string, paths []string) map[string]int {
+	args := make([]string, 0, 8+len(paths))
+	args = append(args, "--count-matches", "--with-filename", "-0", "-a", "-F", "-i", "--", query)
+	args = append(args, paths...)
+	out, err := exec.Command("rg", args...).Output()
+	if err != nil {
+		exitErr, ok := err.(*exec.ExitError)
+		if !ok || exitErr.ExitCode() != 1 {
+			return nil
+		}
+		// Exit code 1 means zero matches across every file in the batch.
+		counts := make(map[string]int, len(paths))
+		for _, p := range paths {
+			counts[p] = 0
+		}
+		return counts
+	}
+	counts := make(map[string]int, len(paths))
+	for _, p := range paths {
+		counts[p] = 0
+	}
+	for len(out) > 0 {
+		var line []byte
+		if nl := bytes.IndexByte(out, '\n'); nl >= 0 {
+			line = out[:nl]
+			out = out[nl+1:]
+		} else {
+			line = out
+			out = nil
+		}
+		if len(line) == 0 {
+			continue
+		}
+		nul := bytes.IndexByte(line, 0)
+		if nul < 0 {
+			return nil
+		}
+		c, err := strconv.Atoi(strings.TrimSpace(string(line[nul+1:])))
+		if err != nil {
+			return nil
+		}
+		counts[string(line[:nul])] += c
+	}
+	return counts
+}
+
 // annotateLine appends the enabled annotations to a rendered resume command as
 // trailing shell comments: first the -info size/occurrence detail, then — at the
 // very end of the line — a "# RUNNING" comment for any match whose session is
@@ -692,11 +869,23 @@ type annRow struct {
 // annotationRows extracts each match's annotation fields. Fields that don't
 // apply (no line count, no content occurrences) are left empty; runs carries
 // the per-row RUNNING marker, computed by the caller, which knows the resume
-// invocation each row was matched against.
-func annotationRows(query string, resolved []resolvedMatch, runs []string, isIDResolution bool) []annRow {
+// invocation each row was matched against. When includeInfo is false, the
+// -info-only fields (including occurrenceBuckets, which scans full transcripts)
+// are skipped.
+func annotationRows(query string, resolved []resolvedMatch, runs []string, isIDResolution, includeInfo bool) []annRow {
 	rows := make([]annRow, len(resolved))
+	var sparkWG sync.WaitGroup
+	var sparkSem chan struct{}
+	if includeInfo && !isIDResolution && len(resolved) > 1 {
+		sparkSem = make(chan struct{}, runtime.GOMAXPROCS(0))
+	}
 	for i, r := range resolved {
 		row := &rows[i]
+		row.run = runs[i]
+		row.name = r.summary.CustomTitle
+		if !includeInfo {
+			continue
+		}
 		// MessageCount is free from the index, but the grep fallback builds
 		// entries without it; fall back to the summary, which is read anyway.
 		msgs := r.entry.MessageCount
@@ -711,19 +900,31 @@ func annotationRows(query string, resolved []resolvedMatch, runs []string, isIDR
 		// specific session) has no meaningful occurrences-over-time, so it
 		// shows size and time only.
 		if !isIDResolution && r.occurrences > 0 {
-			counts, densePct := occurrenceBuckets(query, r.entry.FullPath, 12)
 			row.hits = humanize(r.occurrences) + "@"
-			row.dense = strconv.Itoa(densePct) + "%"
-			row.spark = renderSpark(counts)
-			row.sparkCounts = counts
+			if sparkSem != nil {
+				sparkWG.Add(1)
+				sparkSem <- struct{}{}
+				go func(row *annRow, path string) {
+					defer sparkWG.Done()
+					defer func() { <-sparkSem }()
+					counts, densePct := occurrenceBuckets(query, path, 12)
+					row.dense = strconv.Itoa(densePct) + "%"
+					row.spark = renderSpark(counts)
+					row.sparkCounts = counts
+				}(row, r.entry.FullPath)
+			} else {
+				counts, densePct := occurrenceBuckets(query, r.entry.FullPath, 12)
+				row.dense = strconv.Itoa(densePct) + "%"
+				row.spark = renderSpark(counts)
+				row.sparkCounts = counts
+			}
 		}
 		row.age = relAge(r.entry.ModifiedTime())
 		if t := r.entry.ModifiedTime(); !t.IsZero() && time.Since(t) < time.Hour {
 			row.recent = true
 		}
-		row.run = runs[i]
-		row.name = r.summary.CustomTitle
 	}
+	sparkWG.Wait()
 	return rows
 }
 
@@ -735,7 +936,7 @@ func annotationRows(query string, resolved []resolvedMatch, runs []string, isIDR
 // density+sparkline, green fresh age, bold-green RUNNING, reverse-video name)
 // is applied after padding so widths are computed over plain text.
 func alignedAnnotations(query string, resolved []resolvedMatch, runs []string, isIDResolution, on bool) []string {
-	rows := annotationRows(query, resolved, runs, isIDResolution)
+	rows := annotationRows(query, resolved, runs, isIDResolution, *infoFlag)
 	var w annRow // column widths, stored as pad targets via maxw
 	for i := range rows {
 		r := &rows[i]
@@ -882,7 +1083,7 @@ func annotationStderr(query string, r resolvedMatch, isIDResolution bool, procs 
 // humanized (2123 -> 2.1k). Unlike the aligned listing path, tokens here are
 // unpadded — this feeds the single-line stderr annotation and tests.
 func infoAnnotation(query string, r resolvedMatch, isIDResolution, on bool) string {
-	row := annotationRows(query, []resolvedMatch{r}, []string{""}, isIDResolution)[0]
+	row := annotationRows(query, []resolvedMatch{r}, []string{""}, isIDResolution, true)[0]
 	parts := []string{row.msgs}
 	if row.lines != "" {
 		parts = append(parts, row.lines)
@@ -966,9 +1167,39 @@ func hl(s, style string, on bool) string {
 
 var sparkGlyphs = []rune("▁▂▃▄▅▆▇█")
 
-// tsPattern extracts the leading RFC3339 timestamp string from a transcript
-// line without a full JSON unmarshal.
-var tsPattern = regexp.MustCompile(`"timestamp":"([^"]+)"`)
+var (
+	tsFieldPrefix        = []byte(`"timestamp":"`)
+	createdAtFieldPrefix = []byte(`"created_at":"`)
+)
+
+// extractTimestamp returns the first non-empty "timestamp":"..." (or
+// Antigravity's "created_at":"...") value in line without allocating or
+// running a regexp.
+func extractTimestamp(line []byte) ([]byte, bool) {
+	if ts, ok := extractJSONStringField(line, tsFieldPrefix); ok {
+		return ts, true
+	}
+	return extractJSONStringField(line, createdAtFieldPrefix)
+}
+
+func extractJSONStringField(line, prefix []byte) ([]byte, bool) {
+	rest := line
+	for {
+		idx := bytes.Index(rest, prefix)
+		if idx < 0 {
+			return nil, false
+		}
+		rest = rest[idx+len(prefix):]
+		end := bytes.IndexByte(rest, '"')
+		if end < 0 {
+			return nil, false
+		}
+		if end > 0 {
+			return rest[:end], true
+		}
+		rest = rest[1:]
+	}
+}
 
 // occurrenceInfo reads the transcript once and returns a buckets-wide sparkline
 // of query match density over the session's [first,last] timestamp span, plus
@@ -986,10 +1217,16 @@ func occurrenceInfo(query, path string, buckets int) (spark string, densePct int
 // per-bucket match counts, for callers that grade each bucket visually.
 // It returns a nil slice when there are no matches.
 func occurrenceBuckets(query, path string, buckets int) (counts []int, densePct int) {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(rawSessionPath(path))
 	if err != nil {
 		return nil, 0
 	}
+	defer f.Close()
+	if info, err := f.Stat(); err == nil && info.IsDir() {
+		return nil, 0
+	}
+	qLower := strings.ToLower(query)
+	qASCII := isAllASCII(qLower)
 	type lineHit struct {
 		ts   time.Time
 		hits int
@@ -1000,26 +1237,31 @@ func occurrenceBuckets(query, path string, buckets int) (counts []int, densePct 
 	// The session span is defined by every timestamped line, not only matched
 	// ones, so a match at the very end renders in the last bucket even when it is
 	// the sole match. Density is over timestamped lines, the sparkline's own
-	// denominator.
-	for _, line := range strings.Split(string(data), "\n") {
-		m := tsPattern.FindStringSubmatch(line)
-		if m == nil {
-			continue
+	// denominator. Stream line-by-line so multi-hundred-MB transcripts do not
+	// allocate the whole file in memory.
+	br := bufio.NewReaderSize(f, 256*1024)
+	var lineBuf []byte
+	for {
+		line, err := readLineReuse(br, &lineBuf)
+		if len(line) > 0 {
+			if rawTS, ok := extractTimestamp(line); ok {
+				if ts, perr := time.Parse(time.RFC3339Nano, string(rawTS)); perr == nil {
+					totalLines++
+					if first.IsZero() || ts.Before(first) {
+						first = ts
+					}
+					if ts.After(last) {
+						last = ts
+					}
+					if n := countOccurrencesLowerBytes(qLower, qASCII, line); n > 0 {
+						hitLines++
+						hits = append(hits, lineHit{ts: ts, hits: n})
+					}
+				}
+			}
 		}
-		ts, err := time.Parse(time.RFC3339Nano, m[1])
 		if err != nil {
-			continue
-		}
-		totalLines++
-		if first.IsZero() || ts.Before(first) {
-			first = ts
-		}
-		if ts.After(last) {
-			last = ts
-		}
-		if n := countOccurrences(query, line); n > 0 {
-			hitLines++
-			hits = append(hits, lineHit{ts: ts, hits: n})
+			break
 		}
 	}
 	if len(hits) == 0 {
@@ -1041,6 +1283,116 @@ func occurrenceBuckets(query, path string, buckets int) (counts []int, densePct 
 		counts[b] += h.hits
 	}
 	return counts, densePct
+}
+
+// readLineReuse reads one newline-delimited line from br without allocating for
+// lines that fit in br's buffer, falling back to reusing *buf for longer lines.
+func readLineReuse(br *bufio.Reader, buf *[]byte) ([]byte, error) {
+	frag, err := br.ReadSlice('\n')
+	if err != bufio.ErrBufferFull {
+		if len(frag) > 0 && frag[len(frag)-1] == '\n' {
+			frag = frag[:len(frag)-1]
+		}
+		return frag, err
+	}
+	*buf = append((*buf)[:0], frag...)
+	for err == bufio.ErrBufferFull {
+		frag, err = br.ReadSlice('\n')
+		*buf = append(*buf, frag...)
+	}
+	line := *buf
+	if len(line) > 0 && line[len(line)-1] == '\n' {
+		line = line[:len(line)-1]
+	}
+	return line, err
+}
+
+func isAllASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+var (
+	// The only two non-ASCII Unicode code points whose unicode.ToLower is ASCII.
+	dottedIUTF8 = []byte("\u0130") // U+0130 -> 'i'
+	kelvinUTF8  = []byte("\u212a") // U+212A -> 'k'
+)
+
+// countOccurrencesLowerBytes counts non-overlapping case-insensitive matches of
+// already-lowercased qLower in line. When qLower is ASCII (and line has no
+// U+0130/U+212A folding into qLower), it avoids allocating a lowercased copy
+// of line and uses SIMD-accelerated bytes.IndexByte to skip non-matching spans.
+func countOccurrencesLowerBytes(qLower string, qASCII bool, line []byte) int {
+	if qLower == "" || len(line) < len(qLower) {
+		return 0
+	}
+	if !qASCII ||
+		(strings.IndexByte(qLower, 'i') >= 0 && bytes.Contains(line, dottedIUTF8)) ||
+		(strings.IndexByte(qLower, 'k') >= 0 && bytes.Contains(line, kelvinUTF8)) {
+		return countOccurrencesLower(qLower, strings.ToLower(string(line)))
+	}
+	qLen := len(qLower)
+	firstLo := qLower[0]
+	firstHi := firstLo
+	if firstLo >= 'a' && firstLo <= 'z' {
+		firstHi = firstLo - ('a' - 'A')
+	}
+	n := 0
+	limit := len(line) - qLen
+	for i := 0; i <= limit; {
+		rem := line[i : limit+1]
+		off := bytes.IndexByte(rem, firstLo)
+		if firstHi != firstLo {
+			if off < 0 {
+				off = bytes.IndexByte(rem, firstHi)
+			} else if off > 0 {
+				if hi := bytes.IndexByte(rem[:off], firstHi); hi >= 0 {
+					off = hi
+				}
+			}
+		}
+		if off < 0 {
+			return n
+		}
+		i += off
+		matched := true
+		for j := 1; j < qLen; j++ {
+			b := line[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != qLower[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			n++
+			i += qLen
+		} else {
+			i++
+		}
+	}
+	return n
+}
+
+func countOccurrencesLower(qLower, textLower string) int {
+	if qLower == "" || textLower == "" {
+		return 0
+	}
+	n := 0
+	for {
+		i := strings.Index(textLower, qLower)
+		if i < 0 {
+			return n
+		}
+		n++
+		textLower = textLower[i+len(qLower):]
+	}
 }
 
 // renderSpark maps bucket counts to block glyphs, scaled to the max bucket.
@@ -1229,8 +1581,8 @@ func filterContentMatches(matches []cc.IndexEntry, contains string) ([]cc.IndexE
 	return filtered, nil
 }
 
-func grepContentMatches(contains string, since time.Duration) ([]cc.IndexEntry, error) {
-	matches, err := recentContentMatches(contains, since)
+func grepContentMatches(contains string, since time.Duration, harness string) ([]cc.IndexEntry, error) {
+	matches, err := recentContentMatchesForHarness(contains, since, harness)
 	if err != nil {
 		return nil, err
 	}
@@ -1297,8 +1649,8 @@ func filterToolMatches(matches []cc.IndexEntry, cmdText, resultText string) ([]c
 	return filtered, nil
 }
 
-func grepToolMatches(query, cmdText, resultText string, since time.Duration) ([]cc.IndexEntry, error) {
-	matches, err := recentContentMatches(query, since)
+func grepToolMatches(query, cmdText, resultText string, since time.Duration, harness string) ([]cc.IndexEntry, error) {
+	matches, err := recentContentMatchesForHarness(query, since, harness)
 	if err != nil {
 		return nil, err
 	}
@@ -1437,10 +1789,10 @@ func (s searchSpec) run(since time.Duration) ([]cc.IndexEntry, error) {
 	// anything reads them, so old history is never scanned or resolved.
 	scanCh := make(chan scanResult, 1)
 	go func() {
-		scanCh <- scanRecentSessions(s.query, contentQuery, since)
+		scanCh <- scanRecentSessions(s.query, contentQuery, since, s.harness)
 	}()
 
-	matches, err := findIndexedMatches(s.query, since, s.query == s.wrote || s.query == s.cmdText || s.query == s.resultText)
+	matches, err := findIndexedMatches(s.query, since, s.query == s.wrote || s.query == s.cmdText || s.query == s.resultText, s.harness)
 	if err != nil {
 		return nil, err
 	}
@@ -1461,7 +1813,7 @@ func (s searchSpec) run(since time.Duration) ([]cc.IndexEntry, error) {
 			return nil, err
 		}
 		if len(matches) == 0 && s.query == s.has {
-			matches, err = grepContentMatches(s.has, since)
+			matches, err = grepContentMatches(s.has, since, s.harness)
 			if err != nil {
 				return nil, err
 			}
@@ -1473,7 +1825,7 @@ func (s searchSpec) run(since time.Duration) ([]cc.IndexEntry, error) {
 			return nil, err
 		}
 		if len(matches) == 0 && (s.query == s.cmdText || s.query == s.resultText) {
-			matches, err = grepToolMatches(s.query, s.cmdText, s.resultText, since)
+			matches, err = grepToolMatches(s.query, s.cmdText, s.resultText, since, s.harness)
 			if err != nil {
 				return nil, err
 			}
@@ -1485,7 +1837,7 @@ func (s searchSpec) run(since time.Duration) ([]cc.IndexEntry, error) {
 		// literal-grep passes above cannot find a glob pattern; do the real
 		// structured scan over recent sessions.
 		if len(matches) == 0 && s.query == s.wrote {
-			matches, err = grepWroteMatches(s.wrote, since)
+			matches, err = grepWroteMatches(s.wrote, since, s.harness)
 			if err != nil {
 				return nil, err
 			}
@@ -1507,8 +1859,23 @@ func (s searchSpec) run(since time.Duration) ([]cc.IndexEntry, error) {
 	return matches, nil
 }
 
-func findIndexedMatches(query string, since time.Duration, allSplitTranscripts bool) ([]cc.IndexEntry, error) {
-	entries, err := cc.AllIndexEntries(since, "")
+func findIndexedMatches(query string, since time.Duration, allSplitTranscripts bool, harness string) ([]cc.IndexEntry, error) {
+	var (
+		entries []cc.IndexEntry
+		err     error
+	)
+	switch harness {
+	case "codex", "grok":
+		// Codex and Grok have no entries in cc.AllIndexEntries; their sessions
+		// come solely from scanRecentSessions.
+		return nil, nil
+	case "claude":
+		// Claude sessions in the index live only in sessions-index.json; avoid
+		// scanning OpenCode, Gemini CLI, Pi, Antigravity, and NAC indexes.
+		entries, err = sessionIndexFileEntries(since)
+	default:
+		entries, err = cc.AllIndexEntries(since, "")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1517,6 +1884,9 @@ func findIndexedMatches(query string, since time.Duration, allSplitTranscripts b
 	q := strings.ToLower(query)
 	for _, e := range entries {
 		if !validSessionID(e.SessionID) {
+			continue
+		}
+		if harness != "" && cc.Harness(e.FullPath) != harness {
 			continue
 		}
 		match := exactSession(query, e) || containsAny(q, e.SessionID, e.ProjectPath, e.FirstPrompt, e.Summary, e.GitBranch)
@@ -1535,6 +1905,28 @@ func findIndexedMatches(query string, since time.Duration, allSplitTranscripts b
 		}
 	}
 	return matches, nil
+}
+
+func sessionIndexFileEntries(since time.Duration) ([]cc.IndexEntry, error) {
+	files, err := cc.FindIndexFiles()
+	if err != nil {
+		return nil, err
+	}
+	cutoff := time.Now().Add(-since)
+	var all []cc.IndexEntry
+	for _, f := range files {
+		idx, err := cc.ReadIndex(f)
+		if err != nil {
+			continue
+		}
+		for _, e := range idx.Entries {
+			if e.ModifiedTime().Before(cutoff) {
+				continue
+			}
+			all = append(all, e)
+		}
+	}
+	return all, nil
 }
 
 type searchRoot struct {
@@ -1605,24 +1997,56 @@ type scanResult struct {
 	err     error
 }
 
+func rootMatchesHarness(kind, harness string) bool {
+	if harness == "" {
+		return true
+	}
+	if kind == "gemini-cli" {
+		return harness == "gemini"
+	}
+	return kind == harness
+}
+
+func sessionRootsForHarness(harness string) ([]searchRoot, error) {
+	roots, err := sessionRoots()
+	if err != nil || harness == "" {
+		return roots, err
+	}
+	out := roots[:0]
+	for _, r := range roots {
+		if rootMatchesHarness(r.kind, harness) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
 // scanRecentSessions walks the session roots once and returns both the entries
 // whose metadata matches query and those whose transcript contains
 // contentQuery. Walking once matters: the trees hold tens of thousands of
 // files, and the two passes want the same mtime-bounded candidate set.
-func scanRecentSessions(query, contentQuery string, since time.Duration) scanResult {
-	roots, err := sessionRoots()
+func scanRecentSessions(query, contentQuery string, since time.Duration, harness string) scanResult {
+	roots, err := sessionRootsForHarness(harness)
 	if err != nil {
 		return scanResult{err: err}
+	}
+	if len(roots) == 0 {
+		return scanResult{}
 	}
 	lists, err := recentCandidates(roots, sinceMinutes(since))
 	if err != nil {
 		return scanResult{err: err}
 	}
+	metaCh := make(chan []cc.IndexEntry, 1)
+	go func() {
+		metaCh <- metadataMatches(query, roots, lists)
+	}()
 	content, err := contentMatches(contentQuery, roots, lists)
+	meta := <-metaCh
 	if err != nil {
 		return scanResult{err: err}
 	}
-	return scanResult{meta: metadataMatches(query, roots, lists), content: content}
+	return scanResult{meta: meta, content: content}
 }
 
 // sinceMinutes converts a -since duration to the whole minutes the file walk
@@ -1670,6 +2094,24 @@ func metadataMatches(query string, roots []searchRoot, lists [][]string) []cc.In
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
 	for i, c := range cands {
+		if c.root.kind == "claude" || c.root.kind == "gemini" {
+			// Avoid os.Stat on non-matching Claude/Gemini candidates: session ID
+			// and project path are both derived purely from the path itself.
+			rel, err := filepath.Rel(c.root.dir, c.path)
+			if err != nil {
+				continue
+			}
+			parts := strings.Split(rel, string(filepath.Separator))
+			child := c.root.kind == "claude" && len(parts) == 4 && parts[2] == "subagents" && strings.HasPrefix(filepath.Base(c.path), "agent-")
+			if len(parts) != 2 && !(*subagentsFlag && child) {
+				continue
+			}
+			sid := sessionIDFromPath(c.path, c.root.kind)
+			proj := decodePath(parts[0])
+			if !validSessionID(sid) || !containsAny(q, sid, proj) {
+				continue
+			}
+		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
@@ -1715,9 +2157,16 @@ func mergeEntries(a, b []cc.IndexEntry) []cc.IndexEntry {
 }
 
 func recentContentMatches(query string, since time.Duration) ([]cc.IndexEntry, error) {
-	roots, err := sessionRoots()
+	return recentContentMatchesForHarness(query, since, "")
+}
+
+func recentContentMatchesForHarness(query string, since time.Duration, harness string) ([]cc.IndexEntry, error) {
+	roots, err := sessionRootsForHarness(harness)
 	if err != nil {
 		return nil, err
+	}
+	if len(roots) == 0 {
+		return nil, nil
 	}
 	lists, err := recentCandidates(roots, sinceMinutes(since))
 	if err != nil {
@@ -1899,12 +2348,15 @@ func recentFiles(root searchRoot, minutes int) ([]string, error) {
 		files = append(files, paths...)
 		mu.Unlock()
 	}
+	shallow := root.kind == "gemini" || (root.kind == "claude" && !*subagentsFlag)
 	for _, e := range top {
 		name := e.Name()
 		path := filepath.Join(root.dir, name)
 		if !e.IsDir() {
-			if info, err := e.Info(); err == nil && isRecentSessionFile(name, info, cutoff) {
-				add([]string{path})
+			if isSessionFileName(name) {
+				if info, err := e.Info(); err == nil && isRecentSessionFile(name, info, cutoff) {
+					add([]string{path})
+				}
 			}
 			continue
 		}
@@ -1913,7 +2365,7 @@ func recentFiles(root searchRoot, minutes int) ([]string, error) {
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			add(walkRecentFiles(path, cutoff))
+			add(walkRecentFiles(path, cutoff, shallow))
 		}()
 	}
 	wg.Wait()
@@ -1922,9 +2374,9 @@ func recentFiles(root searchRoot, minutes int) ([]string, error) {
 
 // antigravityRecentFiles lists the recently modified transcripts under an
 // antigravity brain directory. A conversation keeps its transcripts in one
-// known place, brain/<id>/.system_generated/logs, so read those directly:
-// walking a conversation costs hundreds of stats for the artifacts it holds,
-// and the chunks/ subdirectory only duplicates transcript.jsonl.
+// known place, brain/<id>/.system_generated/logs/{transcript,transcript_full}.jsonl,
+// so stat those two files directly instead of opening and reading every logs
+// directory across thousands of conversations.
 func antigravityRecentFiles(root string, cutoff time.Time) []string {
 	convs, err := os.ReadDir(root)
 	if err != nil {
@@ -1944,20 +2396,14 @@ func antigravityRecentFiles(root string, cutoff time.Time) []string {
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			ents, err := os.ReadDir(logs)
-			if err != nil {
-				return
-			}
 			var found []string
-			for _, e := range ents {
-				if e.IsDir() {
+			for _, name := range [...]string{"transcript.jsonl", "transcript_full.jsonl"} {
+				p := filepath.Join(logs, name)
+				info, err := os.Stat(p)
+				if err != nil || !isRecentSessionFile(name, info, cutoff) {
 					continue
 				}
-				info, err := e.Info()
-				if err != nil || !isRecentSessionFile(e.Name(), info, cutoff) {
-					continue
-				}
-				found = append(found, filepath.Join(logs, e.Name()))
+				found = append(found, p)
 			}
 			if len(found) > 0 {
 				mu.Lock()
@@ -1971,7 +2417,10 @@ func antigravityRecentFiles(root string, cutoff time.Time) []string {
 }
 
 // walkRecentFiles returns the session files under dir modified since cutoff.
-func walkRecentFiles(dir string, cutoff time.Time) []string {
+// When shallow is true, subdirectories are not descended into (resumable
+// Claude/Gemini transcripts live directly in each project directory unless
+// -subagents is set).
+func walkRecentFiles(dir string, cutoff time.Time, shallow bool) []string {
 	var files []string
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -1979,9 +2428,13 @@ func walkRecentFiles(dir string, cutoff time.Time) []string {
 	}
 	for _, e := range ents {
 		name := e.Name()
-		path := filepath.Join(dir, name)
 		if e.IsDir() {
-			files = append(files, walkRecentFiles(path, cutoff)...)
+			if !shallow {
+				files = append(files, walkRecentFiles(filepath.Join(dir, name), cutoff, false)...)
+			}
+			continue
+		}
+		if !isSessionFileName(name) {
 			continue
 		}
 		info, err := e.Info()
@@ -1989,19 +2442,23 @@ func walkRecentFiles(dir string, cutoff time.Time) []string {
 			continue
 		}
 		if isRecentSessionFile(name, info, cutoff) {
-			files = append(files, path)
+			files = append(files, filepath.Join(dir, name))
 		}
 	}
 	return files
 }
 
-func isRecentSessionFile(name string, info os.FileInfo, cutoff time.Time) bool {
-	if !info.Mode().IsRegular() || info.ModTime().Before(cutoff) {
-		return false
-	}
+func isSessionFileName(name string) bool {
 	return strings.HasSuffix(name, ".jsonl") ||
 		(strings.HasPrefix(name, "ses_") && strings.HasSuffix(name, ".json")) ||
 		(strings.HasPrefix(name, "session-") && strings.HasSuffix(name, ".json"))
+}
+
+func isRecentSessionFile(name string, info os.FileInfo, cutoff time.Time) bool {
+	if !isSessionFileName(name) || !info.Mode().IsRegular() || info.ModTime().Before(cutoff) {
+		return false
+	}
+	return true
 }
 
 // grepFiles returns the files among paths that contain the literal query,
@@ -2101,8 +2558,7 @@ func indexEntryForPath(path string, root searchRoot, info os.FileInfo) (cc.Index
 		path = sessionDir
 		sessionID = "ag-" + convID
 		projectPath = sessionDir
-		if entries, err := cc.ReadFile(context.Background(), sessionDir); err == nil {
-			s := cc.Summarize(sessionDir, entries)
+		if s, err := cc.SummarizeFileCached(context.Background(), sessionDir); err == nil {
 			if s.SessionID != "" {
 				sessionID = s.SessionID
 			}
@@ -2114,11 +2570,10 @@ func indexEntryForPath(path string, root searchRoot, info os.FileInfo) (cc.Index
 			}
 		}
 	case "gemini-cli":
-		entries, err := cc.ReadFile(context.Background(), path)
+		s, err := cc.SummarizeFileCached(context.Background(), path)
 		if err != nil {
 			return cc.IndexEntry{}, false
 		}
-		s := cc.Summarize(path, entries)
 		sessionID = s.SessionID
 		if s.CWD != "" {
 			projectPath = s.CWD
@@ -2274,17 +2729,23 @@ func dirExists(path string) bool {
 	return err == nil && info.IsDir()
 }
 
+var decodePathCache sync.Map // encoded string -> resolved existing path
+
 // decodePath reconstructs the original filesystem path from an encoded
 // Claude Code project directory name.
 func decodePath(encoded string) string {
 	if encoded == "" || !strings.HasPrefix(encoded, "-") {
 		return encoded
 	}
+	if cached, ok := decodePathCache.Load(encoded); ok {
+		return cached.(string)
+	}
 	segments := strings.Split(encoded[1:], "-")
 	if len(segments) == 0 {
 		return "/"
 	}
 	if result, ok := ccpaths.DecodeSegments("/"+segments[0], segments[1:]); ok {
+		decodePathCache.Store(encoded, result)
 		return result
 	}
 	return "/" + strings.Join(segments, "/")

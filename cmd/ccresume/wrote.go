@@ -175,16 +175,16 @@ func filterWroteMatches(matches []cc.IndexEntry, pattern string) []cc.IndexEntry
 // value or a patch marker) before the exact structured check, so it does not
 // read every recent session. A pattern with no usable literal falls back to
 // scanning all recent sessions.
-func grepWroteMatches(pattern string, since time.Duration) ([]cc.IndexEntry, error) {
+func grepWroteMatches(pattern string, since time.Duration, harness string) ([]cc.IndexEntry, error) {
 	token := literalToken(pattern)
 	var (
 		matches []cc.IndexEntry
 		err     error
 	)
 	if token != "" {
-		matches, err = recentContentMatches(token, since)
+		matches, err = recentContentMatchesForHarness(token, since, harness)
 	} else {
-		matches, err = recentContentMatches("", since)
+		matches, err = recentContentMatchesForHarness("", since, harness)
 	}
 	if err != nil {
 		return nil, err

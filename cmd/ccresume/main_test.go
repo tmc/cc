@@ -1301,3 +1301,70 @@ func TestResolveIt2SIDStoreVerdict(t *testing.T) {
 		})
 	}
 }
+
+func TestRGCountMatchesBatch(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.jsonl")
+	b := filepath.Join(dir, "b:colon.jsonl")
+	c := filepath.Join(dir, "c.jsonl")
+	writeTextFile(t, a, "Widget foo widget\nWIDGET\n")
+	writeTextFile(t, b, "no hits here\n")
+	writeTextFile(t, c, "one widget\n")
+
+	counts := rgCountMatchesBatch("widget", []string{a, b, c})
+	if counts == nil {
+		t.Skip("rg unavailable")
+	}
+	want := map[string]int{a: 3, b: 0, c: 1}
+	for p, w := range want {
+		if got, ok := counts[p]; !ok || got != w {
+			t.Errorf("counts[%q] = (%d, %v), want (%d, true)", p, got, ok, w)
+		}
+	}
+	// All-zero batch (rg exits 1) must still populate 0 for every path.
+	zero := rgCountMatchesBatch("zzznomatch", []string{a, b})
+	if zero == nil || zero[a] != 0 || zero[b] != 0 {
+		t.Errorf("zero batch = %v, want 0 for both files", zero)
+	}
+}
+
+func TestCountOccurrencesLowerBytesParity(t *testing.T) {
+	cases := []struct {
+		query, text string
+	}{
+		{"widget", "Widget foo widget WIDGET"},
+		{"aaa", "aaaaa"},
+		{"café", "CAFÉ café Cafe"},
+		{"k", "K k \u212a"},
+		{"i", "I i \u0130"},
+		{"widget", "● Widget → foo — WIDGET ▁ widget"},
+		{"", "anything"},
+		{"longer", "short"},
+	}
+	for _, tc := range cases {
+		qLower := strings.ToLower(tc.query)
+		got := countOccurrencesLowerBytes(qLower, isAllASCII(qLower), []byte(tc.text))
+		want := countOccurrences(tc.query, tc.text)
+		if got != want {
+			t.Errorf("countOccurrencesLowerBytes(%q, %q) = %d, want %d", tc.query, tc.text, got, want)
+		}
+	}
+}
+
+func TestExtractTimestamp(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		want string
+		ok   bool
+	}{
+		{`{"type":"user","timestamp":"2026-01-02T03:04:05Z"}`, "2026-01-02T03:04:05Z", true},
+		{`{"timestamp":"","timestamp":"2026-01-02T03:04:05.123Z"}`, "2026-01-02T03:04:05.123Z", true},
+		{`{"type":"user"}`, "", false},
+		{`{"timestamp":"unterminated`, "", false},
+	} {
+		got, ok := extractTimestamp([]byte(tc.line))
+		if ok != tc.ok || string(got) != tc.want {
+			t.Errorf("extractTimestamp(%q) = (%q, %v), want (%q, %v)", tc.line, string(got), ok, tc.want, tc.ok)
+		}
+	}
+}

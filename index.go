@@ -13,6 +13,7 @@ import (
 	"github.com/tmc/cc/ccpaths"
 	"github.com/tmc/cc/ccredact"
 	"github.com/tmc/cc/internal/antigravityread"
+	"github.com/tmc/cc/internal/indexredact"
 	"github.com/tmc/cc/internal/opencoderead"
 	"github.com/tmc/cc/internal/piread"
 )
@@ -143,6 +144,7 @@ func AllIndexEntries(since time.Duration, project string) ([]IndexEntry, error) 
 		}()
 	}
 	wg.Wait()
+	sessionCache.flush()
 	for i := range scans {
 		if errs[i] != nil {
 			return nil, errs[i]
@@ -158,34 +160,84 @@ func geminiCLIIndexEntries(cutoff time.Time, project string) ([]IndexEntry, erro
 		return nil, err
 	}
 	ctx := context.Background()
-	project = strings.ToLower(project)
-	var entries []IndexEntry
+	type candidate struct {
+		path string
+		mod  time.Time
+	}
+	var cands []candidate
 	err = walkGeminiCLI(ctx, filepath.Join(home, "tmp"), cutoff, func(path string, mod time.Time) {
-		s, err := SummarizeFile(ctx, path)
-		if err != nil || s.TotalLines == 0 || !strings.Contains(strings.ToLower(s.CWD), project) {
-			return
-		}
-		if !s.LastTime.IsZero() {
-			mod = s.LastTime
-			if mod.Before(cutoff) {
-				return
-			}
-		}
-		created := s.FirstTime
-		if created.IsZero() {
-			created = mod
-		}
-		entries = append(entries, IndexEntry{
-			SessionID:    s.SessionID,
-			FullPath:     path,
-			ProjectPath:  s.CWD,
-			FirstPrompt:  s.FirstPrompt,
-			MessageCount: s.UserMessages + s.AsstMessages,
-			Created:      created.Format(time.RFC3339Nano),
-			Modified:     mod.Format(time.RFC3339Nano),
-		})
+		cands = append(cands, candidate{path: path, mod: mod})
 	})
-	return entries, err
+	if err != nil {
+		return nil, err
+	}
+
+	proj := strings.ToLower(project)
+	found := make([]*IndexEntry, len(cands))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for i, c := range cands {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			found[i] = geminiCLIIndexEntry(ctx, c.path, c.mod, cutoff, proj)
+		}()
+	}
+	wg.Wait()
+
+	var entries []IndexEntry
+	for _, e := range found {
+		if e != nil {
+			entries = append(entries, *e)
+		}
+	}
+	return entries, nil
+}
+
+func geminiCLIIndexEntry(ctx context.Context, path string, mod, cutoff time.Time, project string) *IndexEntry {
+	stamp := ""
+	if project == "" {
+		stamp = sessionStamp(path)
+		if e, ok := sessionCache.get(path, stamp); ok {
+			if e.ModifiedTime().Before(cutoff) {
+				return nil
+			}
+			return &e
+		}
+	}
+	var transcript *ccredact.Transcript
+	if stamp != "" {
+		transcript = cacheTranscript()
+	}
+	s, err := summarizeFile(ctx, path, transcript)
+	if err != nil || s.TotalLines == 0 || !strings.Contains(strings.ToLower(s.CWD), project) {
+		return nil
+	}
+	if !s.LastTime.IsZero() {
+		mod = s.LastTime
+		if mod.Before(cutoff) {
+			return nil
+		}
+	}
+	created := s.FirstTime
+	if created.IsZero() {
+		created = mod
+	}
+	e := IndexEntry{
+		SessionID:    s.SessionID,
+		FullPath:     path,
+		ProjectPath:  s.CWD,
+		FirstPrompt:  s.FirstPrompt,
+		MessageCount: s.UserMessages + s.AsstMessages,
+		Created:      created.Format(time.RFC3339Nano),
+		Modified:     mod.Format(time.RFC3339Nano),
+	}
+	if stamp != "" {
+		e = sessionCache.put(path, stamp, e)
+	}
+	return &e
 }
 
 func piIndexEntries(cutoff time.Time, project string) ([]IndexEntry, error) {
@@ -193,7 +245,7 @@ func piIndexEntries(cutoff time.Time, project string) ([]IndexEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	var entries []IndexEntry
+	var paths []string
 	err = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info == nil || info.IsDir() {
 			return nil
@@ -201,39 +253,83 @@ func piIndexEntries(cutoff time.Time, project string) ([]IndexEntry, error) {
 		if !piread.IsSessionPath(path) || info.ModTime().Before(cutoff) {
 			return nil
 		}
-		if !piPathMatchesProject(context.Background(), path, strings.ToLower(project)) {
-			return nil
-		}
-		parsed, err := ReadFile(context.Background(), path)
-		if err != nil {
-			return nil
-		}
-		s := Summarize(path, parsed)
-		if s.TotalLines == 0 || s.LastTime.Before(cutoff) {
-			return nil
-		}
-		modified := s.LastTime.Format(time.RFC3339Nano)
-		created := modified
-		if !s.FirstTime.IsZero() {
-			created = s.FirstTime.Format(time.RFC3339Nano)
-		}
-		entries = append(entries, IndexEntry{
-			SessionID:    s.SessionID,
-			FullPath:     path,
-			ProjectPath:  s.CWD,
-			GitBranch:    s.GitBranch,
-			FirstPrompt:  s.FirstPrompt,
-			Summary:      s.CustomTitle,
-			MessageCount: s.UserMessages + s.AsstMessages,
-			Created:      created,
-			Modified:     modified,
-		})
+		paths = append(paths, path)
 		return nil
 	})
 	if os.IsNotExist(err) {
-		return entries, nil
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	ctx := context.Background()
+	proj := strings.ToLower(project)
+	found := make([]*IndexEntry, len(paths))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for i, path := range paths {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			found[i] = piIndexEntry(ctx, path, cutoff, proj)
+		}()
+	}
+	wg.Wait()
+
+	var entries []IndexEntry
+	for _, e := range found {
+		if e != nil {
+			entries = append(entries, *e)
+		}
 	}
 	return entries, nil
+}
+
+func piIndexEntry(ctx context.Context, path string, cutoff time.Time, project string) *IndexEntry {
+	stamp := ""
+	if project == "" {
+		stamp = sessionStamp(path)
+		if e, ok := sessionCache.get(path, stamp); ok {
+			if e.ModifiedTime().Before(cutoff) {
+				return nil
+			}
+			return &e
+		}
+	}
+	if !piPathMatchesProject(ctx, path, project) {
+		return nil
+	}
+	var transcript *ccredact.Transcript
+	if stamp != "" {
+		transcript = cacheTranscript()
+	}
+	s, err := summarizeFile(ctx, path, transcript)
+	if err != nil || s.TotalLines == 0 || s.LastTime.Before(cutoff) {
+		return nil
+	}
+	modified := s.LastTime.Format(time.RFC3339Nano)
+	created := modified
+	if !s.FirstTime.IsZero() {
+		created = s.FirstTime.Format(time.RFC3339Nano)
+	}
+	e := IndexEntry{
+		SessionID:    s.SessionID,
+		FullPath:     path,
+		ProjectPath:  s.CWD,
+		GitBranch:    s.GitBranch,
+		FirstPrompt:  s.FirstPrompt,
+		Summary:      s.CustomTitle,
+		MessageCount: s.UserMessages + s.AsstMessages,
+		Created:      created,
+		Modified:     modified,
+	}
+	if stamp != "" {
+		e = sessionCache.put(path, stamp, e)
+	}
+	return &e
 }
 
 func openCodeIndexEntries(cutoff time.Time, project string) ([]IndexEntry, error) {
@@ -246,41 +342,108 @@ func openCodeIndexEntries(cutoff time.Time, project string) ([]IndexEntry, error
 	if err != nil {
 		return nil, err
 	}
+
+	found := make([]*IndexEntry, len(sessions))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for i, header := range sessions {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			found[i] = openCodeIndexEntry(ctx, header, cutoff, project)
+		}()
+	}
+	wg.Wait()
+
 	var entries []IndexEntry
-	for _, header := range sessions {
-		if !openCodeProject(ctx, header, project) {
-			continue
+	for _, e := range found {
+		if e != nil {
+			entries = append(entries, *e)
 		}
-		path := header.SourcePath
-		s, err := SummarizeFile(ctx, path)
-		if err != nil || s.TotalLines == 0 {
-			continue
-		}
-		if updated := time.UnixMilli(header.Time.Updated).UTC(); updated.After(s.LastTime) {
-			s.LastTime = updated
-		}
-		if s.LastTime.Before(cutoff) {
-			continue
-		}
-		modified := s.LastTime.Format(time.RFC3339Nano)
-		created := modified
-		if !s.FirstTime.IsZero() {
-			created = s.FirstTime.Format(time.RFC3339Nano)
-		}
-		entries = append(entries, IndexEntry{
-			SessionID:    s.SessionID,
-			IsSidechain:  header.ParentID != "",
-			FullPath:     path,
-			ProjectPath:  s.CWD,
-			GitBranch:    s.GitBranch,
-			FirstPrompt:  s.FirstPrompt,
-			Summary:      s.CustomTitle,
-			MessageCount: s.UserMessages + s.AsstMessages,
-			Created:      created,
-			Modified:     modified,
-		})
 	}
 	return entries, nil
+}
+
+func openCodeIndexEntry(ctx context.Context, header opencoderead.Session, cutoff time.Time, project string) *IndexEntry {
+	path := header.SourcePath
+	stamp := ""
+	if project == "" {
+		stamp = sessionStamp(path)
+		if e, ok := sessionCache.get(path, stamp); ok {
+			if e.ModifiedTime().Before(cutoff) {
+				return nil
+			}
+			return &e
+		}
+	}
+	if !openCodeProject(ctx, header, project) {
+		return nil
+	}
+
+	var s SessionSummary
+	if ts, ok, err := opencoderead.ReadTreeSummary(ctx, path); err != nil {
+		return nil
+	} else if ok {
+		prompt := ts.FirstPrompt
+		if stamp != "" && prompt != "" {
+			if r, _ := indexredact.New(); r != nil {
+				prompt, _ = r.String(prompt)
+			}
+		}
+		s = SessionSummary{
+			SessionID:    ts.SessionID,
+			CWD:          ts.CWD,
+			CustomTitle:  ts.CustomTitle,
+			FirstPrompt:  collapseWhitespace(prompt, 200),
+			UserMessages: ts.UserMessages,
+			AsstMessages: ts.AsstMessages,
+			TotalLines:   ts.TotalLines,
+			FirstTime:    ts.FirstTime,
+			LastTime:     ts.LastTime,
+		}
+	} else {
+		var transcript *ccredact.Transcript
+		if stamp != "" {
+			transcript = cacheTranscript()
+		}
+		var err error
+		s, err = summarizeFile(ctx, path, transcript)
+		if err != nil {
+			return nil
+		}
+	}
+	if s.TotalLines == 0 {
+		return nil
+	}
+	if updated := time.UnixMilli(header.Time.Updated).UTC(); updated.After(s.LastTime) {
+		s.LastTime = updated
+	}
+	if s.LastTime.Before(cutoff) {
+		return nil
+	}
+	modified := s.LastTime.Format(time.RFC3339Nano)
+	created := modified
+	if !s.FirstTime.IsZero() {
+		created = s.FirstTime.Format(time.RFC3339Nano)
+	}
+	e := IndexEntry{
+		SessionID:    s.SessionID,
+		IsSidechain:  header.ParentID != "",
+		FullPath:     path,
+		ProjectPath:  s.CWD,
+		GitBranch:    s.GitBranch,
+		FirstPrompt:  s.FirstPrompt,
+		Summary:      s.CustomTitle,
+		MessageCount: s.UserMessages + s.AsstMessages,
+		Created:      created,
+		Modified:     modified,
+	}
+	if stamp != "" {
+		e = sessionCache.put(path, stamp, e)
+	}
+	return &e
 }
 
 func antigravitySessionRoots() ([]string, error) {
@@ -316,28 +479,64 @@ func antigravityIndexEntries(cutoff time.Time, project string) ([]IndexEntry, er
 		return nil, err
 	}
 
-	var paths []string
+	// brain/ holds one directory per conversation. Read one level rather than
+	// walking recursively, which would descend into artifacts and scratch trees
+	// of every non-session directory.
+	type dirCand struct {
+		path  string
+		entry os.DirEntry
+	}
+	var cands []dirCand
 	for _, r := range roots {
-		filepath.Walk(r, func(path string, info os.FileInfo, err error) error {
-			if err != nil || info == nil || !info.IsDir() {
-				return nil
+		ents, err := os.ReadDir(r)
+		if err != nil {
+			continue
+		}
+		for _, e := range ents {
+			if !e.IsDir() {
+				continue
 			}
-			if !antigravityread.IsSessionPath(path) {
-				return nil
-			}
-			mod := info.ModTime()
-			if _, transcript := antigravityread.TranscriptFile(path); transcript != nil {
-				mod = transcript.ModTime()
-			}
-			if !mod.Before(cutoff) {
-				paths = append(paths, path)
-			}
-			return filepath.SkipDir
-		})
+			cands = append(cands, dirCand{path: filepath.Join(r, e.Name()), entry: e})
+		}
 	}
 
-	// Each session is a separate transcript parse, so summarize them in
-	// parallel; the walk above is only a stat pass.
+	// Stat candidates concurrently to find recent sessions, then summarize
+	// matches in parallel.
+	selected := make([]bool, len(cands))
+	var statWG sync.WaitGroup
+	statSem := make(chan struct{}, 2*runtime.GOMAXPROCS(0))
+	for i, c := range cands {
+		statWG.Add(1)
+		statSem <- struct{}{}
+		go func() {
+			defer statWG.Done()
+			defer func() { <-statSem }()
+			var mod time.Time
+			if _, transcript := antigravityread.TranscriptFile(c.path); transcript != nil {
+				mod = transcript.ModTime()
+			} else if antigravityread.IsSessionPath(c.path) {
+				info, err := c.entry.Info()
+				if err != nil {
+					return
+				}
+				mod = info.ModTime()
+			} else {
+				return
+			}
+			if !mod.Before(cutoff) {
+				selected[i] = true
+			}
+		}()
+	}
+	statWG.Wait()
+
+	var paths []string
+	for i, c := range cands {
+		if selected[i] {
+			paths = append(paths, c.path)
+		}
+	}
+
 	found := make([]*IndexEntry, len(paths))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
@@ -351,7 +550,6 @@ func antigravityIndexEntries(cutoff time.Time, project string) ([]IndexEntry, er
 		}()
 	}
 	wg.Wait()
-	sessionCache.flush()
 
 	var entries []IndexEntry
 	for _, e := range found {

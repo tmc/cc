@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -108,5 +109,76 @@ func TestNormalizeRemote(t *testing.T) {
 		if got := NormalizeRemote(tt.url); got != tt.want {
 			t.Errorf("NormalizeRemote(%q) = %q, want %q", tt.url, got, tt.want)
 		}
+	}
+}
+
+func TestResolveGitContextStatesAndCache(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	repo := t.TempDir()
+	// Non-git directory first (negative cache).
+	if _, err := ResolveGitContext(repo); err == nil {
+		t.Fatal("ResolveGitContext on non-git dir succeeded")
+	}
+
+	// Unborn HEAD after git init (must invalidate negative cache).
+	run(t, repo, "init", "-q", "-b", "main")
+	ctx, err := ResolveGitContext(repo)
+	if err != nil {
+		t.Fatalf("ResolveGitContext unborn: %v", err)
+	}
+	if ctx.Branch != "" {
+		t.Errorf("unborn Branch = %q, want empty", ctx.Branch)
+	}
+
+	// First commit transitions unborn -> main.
+	run(t, repo, "config", "user.email", "test@example.com")
+	run(t, repo, "config", "user.name", "Test")
+	run(t, repo, "commit", "--allow-empty", "-q", "-m", "init")
+	ctx, err = ResolveGitContext(repo)
+	if err != nil {
+		t.Fatalf("ResolveGitContext main: %v", err)
+	}
+	if ctx.Branch != "main" {
+		t.Errorf("Branch = %q, want main", ctx.Branch)
+	}
+
+	// Concurrent cached calls under -race.
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, err := ResolveGitContext(repo)
+			if err != nil {
+				t.Errorf("concurrent ResolveGitContext: %v", err)
+				return
+			}
+			if got != ctx {
+				t.Errorf("concurrent ResolveGitContext = %+v, want %+v", got, ctx)
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Branch switch must invalidate the cached HEAD.
+	run(t, repo, "checkout", "-q", "-b", "feature-x")
+	ctx, err = ResolveGitContext(repo)
+	if err != nil {
+		t.Fatalf("ResolveGitContext feature-x: %v", err)
+	}
+	if ctx.Branch != "feature-x" {
+		t.Errorf("Branch after checkout = %q, want feature-x", ctx.Branch)
+	}
+
+	// Detached HEAD must report empty branch.
+	run(t, repo, "checkout", "-q", "--detach", "HEAD")
+	ctx, err = ResolveGitContext(repo)
+	if err != nil {
+		t.Fatalf("ResolveGitContext detached: %v", err)
+	}
+	if ctx.Branch != "" {
+		t.Errorf("detached Branch = %q, want empty", ctx.Branch)
 	}
 }

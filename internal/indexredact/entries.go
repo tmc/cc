@@ -1,6 +1,7 @@
 package indexredact
 
 import (
+	"bytes"
 	"encoding/json"
 	"slices"
 
@@ -59,6 +60,18 @@ func Entry(t *ccredact.Transcript, e ccmodel.Entry) (ccmodel.Entry, error) {
 	}
 	e.ToolUseResult = projected.ToolUseResult
 	return e, nil
+}
+
+// ObserveEntry records any sensitive tool_use calls in e without redacting e.
+// Callers that only need redacted text for a later entry (such as FirstPrompt)
+// use this to preserve tool-result withholding while skipping full JSON redaction.
+func ObserveEntry(t *ccredact.Transcript, e ccmodel.Entry) {
+	if t == nil || e.Message == nil || !bytes.Contains(e.Message.Content, []byte(`"tool_use"`)) {
+		return
+	}
+	for _, tu := range e.Message.ToolUses() {
+		t.ObserveToolUse(e.SessionID, e.AgentID, tu.ID, tu.Name, tu.Input)
+	}
 }
 
 // Entries projects a transcript without modifying the parser's cache.

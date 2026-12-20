@@ -8,20 +8,41 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-// A historyIndex maps conversation IDs to the workspace the Antigravity CLI
+// A historySnapshot maps conversation IDs to the workspace the Antigravity CLI
 // recorded in history.jsonl when the user typed into them.
-type historyIndex struct {
+type historySnapshot struct {
 	mod    time.Time
 	size   int64
 	byConv map[string]string
 }
 
-var historyIndexes struct {
-	sync.Mutex
-	m map[string]*historyIndex
+type historyCache struct {
+	snap      atomic.Pointer[historySnapshot]
+	refreshMu sync.Mutex
+}
+
+var historyCaches struct {
+	mu sync.Mutex
+	m  map[string]*historyCache
+}
+
+func getHistoryCache(path string) *historyCache {
+	key := filepath.Clean(path)
+	historyCaches.mu.Lock()
+	defer historyCaches.mu.Unlock()
+	if historyCaches.m == nil {
+		historyCaches.m = make(map[string]*historyCache)
+	}
+	c := historyCaches.m[key]
+	if c == nil {
+		c = &historyCache{}
+		historyCaches.m[key] = c
+	}
+	return c
 }
 
 // recordedWorkspace returns the workspace Antigravity recorded outside the
@@ -40,7 +61,8 @@ func recordedWorkspace(sessionDir string) string {
 	if ws := historyWorkspace(history, conv); ws != "" {
 		return ws
 	}
-	m, ok := SwarmMembership(sessionDir)
+	idx := loadRosterIndex(brainRoot, conv)
+	m, ok := idx[conv]
 	if !ok {
 		return ""
 	}
@@ -53,8 +75,9 @@ func recordedWorkspace(sessionDir string) string {
 			return ws
 		}
 	}
-	for member, mm := range loadRosterIndex(brainRoot, conv) {
-		if mm.coordinatorDir != m.coordinatorDir || mm.Role == "coordinator" || mm.workspaceMode != "inherit" {
+	for member := range m.Names {
+		mm, ok := idx[member]
+		if !ok || mm.coordinatorDir != m.coordinatorDir || mm.Role == "coordinator" || mm.workspaceMode != "inherit" {
 			continue
 		}
 		if ws := subagentWorkspace(filepath.Join(subagents, member+".json")); ws != "" {
@@ -69,17 +92,22 @@ func historyWorkspace(path, conv string) string {
 	if err != nil {
 		return ""
 	}
-	historyIndexes.Lock()
-	defer historyIndexes.Unlock()
-	idx := historyIndexes.m[path]
-	if idx == nil || !idx.mod.Equal(fi.ModTime()) || idx.size != fi.Size() {
-		idx = &historyIndex{mod: fi.ModTime(), size: fi.Size(), byConv: readHistoryWorkspaces(path)}
-		if historyIndexes.m == nil {
-			historyIndexes.m = make(map[string]*historyIndex)
-		}
-		historyIndexes.m[path] = idx
+	c := getHistoryCache(path)
+	if snap := c.snap.Load(); snap != nil && snap.mod.Equal(fi.ModTime()) && snap.size == fi.Size() {
+		return snap.byConv[conv]
 	}
-	return idx.byConv[conv]
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	if snap := c.snap.Load(); snap != nil && snap.mod.Equal(fi.ModTime()) && snap.size == fi.Size() {
+		return snap.byConv[conv]
+	}
+	snap := &historySnapshot{
+		mod:    fi.ModTime(),
+		size:   fi.Size(),
+		byConv: readHistoryWorkspaces(path),
+	}
+	c.snap.Store(snap)
+	return snap.byConv[conv]
 }
 
 // readHistoryWorkspaces returns the first workspace each conversation was

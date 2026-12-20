@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -66,6 +68,11 @@ func Discover(ctx context.Context, root string, since time.Time) ([]Session, err
 	if db {
 		return sessions, nil
 	}
+	type candidate struct {
+		path string
+		mod  time.Time
+	}
+	var cands []candidate
 	err = filepath.Walk(legacy, func(path string, info os.FileInfo, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -73,28 +80,70 @@ func Discover(ctx context.Context, root string, since time.Time) ([]Session, err
 		if err != nil || info.IsDir() || !strings.HasPrefix(info.Name(), "ses_") || !strings.HasSuffix(info.Name(), ".json") {
 			return nil
 		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil
-		}
-		var s Session
-		if json.Unmarshal(data, &s) != nil || !validID(s.ID) || seen[s.ID] {
-			return nil
-		}
-		if info.ModTime().Before(since) && !activeSince(path, s.ID, since) {
-			return nil
-		}
-		s.SourcePath = path
-		sessions = append(sessions, s)
+		cands = append(cands, candidate{path: path, mod: info.ModTime()})
 		return nil
 	})
-	return sessions, err
+	if err != nil {
+		return sessions, err
+	}
+
+	found := make([]*Session, len(cands))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for i, c := range cands {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				return
+			}
+			data, err := os.ReadFile(c.path)
+			if err != nil {
+				return
+			}
+			var s Session
+			if json.Unmarshal(data, &s) != nil || !validID(s.ID) || seen[s.ID] {
+				return
+			}
+			if c.mod.Before(since) && unixMillis(s.Time.Updated).Before(since) && !activeSince(c.path, s.ID, since) {
+				return
+			}
+			s.SourcePath = c.path
+			found[i] = &s
+		}()
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return sessions, err
+	}
+	for _, s := range found {
+		if s != nil {
+			sessions = append(sessions, *s)
+		}
+	}
+	return sessions, nil
 }
 
 // A session record can be older than its last message or tool result.
 func activeSince(path, id string, since time.Time) bool {
 	root := openCodeStorageRoot(path)
 	dir := filepath.Join(root, "message", id)
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	// Adding a message updates message/<id>'s mtime. A session that has had no
+	// new messages in over 24h before since cannot have active parts after since,
+	// so avoid reading thousands of historical message and part directories.
+	partGrace := since.Add(-24 * time.Hour)
+	if dirInfo.ModTime().Before(partGrace) {
+		return false
+	}
 	files, _ := os.ReadDir(dir)
 	for _, f := range files {
 		if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
@@ -103,12 +152,24 @@ func activeSince(path, id string, since time.Time) bool {
 		if info, err := f.Info(); err == nil && !info.ModTime().Before(since) {
 			return true
 		}
-		data, err := os.ReadFile(filepath.Join(dir, f.Name()))
-		var m struct{ ID string }
-		if err != nil || json.Unmarshal(data, &m) != nil || !validID(m.ID) {
+		// OpenCode names message files <msgID>.json; check part/<stem> directly
+		// before reading and decoding the message JSON.
+		stem := strings.TrimSuffix(f.Name(), ".json")
+		partDir := filepath.Join(root, "part", stem)
+		partInfo, err := os.Stat(partDir)
+		if !validID(stem) || os.IsNotExist(err) {
+			data, rerr := os.ReadFile(filepath.Join(dir, f.Name()))
+			var m struct{ ID string }
+			if rerr != nil || json.Unmarshal(data, &m) != nil || !validID(m.ID) || m.ID == stem {
+				continue
+			}
+			partDir = filepath.Join(root, "part", m.ID)
+			partInfo, err = os.Stat(partDir)
+		}
+		if err != nil || partInfo.ModTime().Before(partGrace) {
 			continue
 		}
-		parts, _ := os.ReadDir(filepath.Join(root, "part", m.ID))
+		parts, _ := os.ReadDir(partDir)
 		for _, part := range parts {
 			if part.IsDir() || !strings.HasSuffix(part.Name(), ".json") {
 				continue
