@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -135,6 +136,42 @@ func TestLiteralToken(t *testing.T) {
 	for _, tt := range tests {
 		if got := literalToken(tt.pattern); got != tt.want {
 			t.Errorf("literalToken(%q) = %q, want %q", tt.pattern, got, tt.want)
+		}
+	}
+}
+
+func TestFilesWrittenByFrameLink(t *testing.T) {
+	entries := []cc.Entry{
+		{Type: "frame-link", FrameURL: "https://claude.ai/artifact/3iU8FUFimT5RCZALkC1T69"},
+	}
+	got := filesWrittenBy(entries)
+	want := []string{"https://claude.ai/artifact/3iU8FUFimT5RCZALkC1T69"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("filesWrittenBy(frame-link) = %v, want %v", got, want)
+	}
+}
+
+func TestSessionWroteMatchStreaming(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_HOME", home)
+	p := filepath.Join(home, "projects", "-tmp-repo", "sess.jsonl")
+	writeTextFile(t, p, ""+
+		`{"type":"user","sessionId":"sess","message":{"role":"user","content":"publish it"}}`+"\n"+
+		`{"type":"assistant","sessionId":"sess","message":{"role":"assistant","content":[{"type":"tool_use","id":"1","name":"Write","input":{"file_path":"/tmp/repo/techtree/index.html","content":"hi"}}]}}`+"\n"+
+		`{"type":"frame-link","sessionId":"sess","path":"/tmp/repo/techtree/index.html","frameUrl":"https://claude.ai/artifact/3iU8FUFimT5RCZALkC1T69","title":"Tech Tree"}`+"\n",
+	)
+	for _, tc := range []struct {
+		pattern string
+		want    bool
+	}{
+		{"3iU8FUFimT5RCZALkC1T69", true},
+		{"https://claude.ai/artifact/3iU8FUFimT5RCZALkC1T69", true},
+		{"*.html", true},
+		{"/tmp/repo/techtree/index.html", true},
+		{"nonexistent.go", false},
+	} {
+		if got := sessionWroteMatch(p, tc.pattern); got != tc.want {
+			t.Errorf("sessionWroteMatch(%q) = %v, want %v", tc.pattern, got, tc.want)
 		}
 	}
 }

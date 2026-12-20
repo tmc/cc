@@ -1,10 +1,15 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tmc/cc"
@@ -29,6 +34,9 @@ func filesWrittenBy(entries []cc.Entry) []string {
 		out = append(out, p)
 	}
 	for _, e := range entries {
+		if e.Type == "frame-link" && e.FrameURL != "" {
+			add(e.FrameURL)
+		}
 		if e.Message == nil || e.Type == "api-request-blob" {
 			continue
 		}
@@ -146,6 +154,17 @@ func pathMatches(pattern, path string) bool {
 // sessionWroteMatch reports whether a session wrote any file matching the
 // pattern.
 func sessionWroteMatch(path, pattern string) bool {
+	if pattern == "" {
+		return false
+	}
+	// Stream JSONL transcripts line-by-line and pre-filter with a raw literal
+	// substring before decoding JSON, avoiding loading multi-hundred-MB
+	// transcripts into memory via cc.ReadFile.
+	if strings.HasSuffix(path, ".jsonl") && !hasSplitTranscript(path) {
+		if matched, ok := streamJSONLWroteMatch(path, pattern); ok {
+			return matched
+		}
+	}
 	entries, err := cc.ReadFile(context.Background(), path)
 	if err != nil {
 		return false
@@ -158,11 +177,102 @@ func sessionWroteMatch(path, pattern string) bool {
 	return false
 }
 
+// streamJSONLWroteMatch checks a JSONL transcript for a write matching pattern
+// without decoding non-matching lines. It returns (matched, true) when it
+// handled the file, or (false, false) to fall back to cc.ReadFile.
+func streamJSONLWroteMatch(path, pattern string) (bool, bool) {
+	harness := cc.Harness(path)
+	if harness != "claude" && harness != "codex" && harness != "gemini" && harness != "pi" {
+		return false, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, true
+	}
+	defer f.Close()
+
+	tok := rawLineLiteralToken(pattern)
+	qLower := strings.ToLower(tok)
+	qASCII := isAllASCII(qLower)
+
+	br := bufio.NewReaderSize(f, 256*1024)
+	var lineBuf []byte
+	var header []byte
+	var probe bytes.Buffer
+	lineNum := 0
+	for {
+		line, rerr := readLineReuse(br, &lineBuf)
+		if len(line) > 0 {
+			if lineNum == 0 {
+				header = append(header[:0], line...)
+			}
+			lineNum++
+			if qLower == "" || countOccurrencesLowerBytes(qLower, qASCII, line) > 0 {
+				probe.Reset()
+				if lineNum > 1 && len(header) > 0 && harness != "claude" {
+					probe.Write(header)
+					probe.WriteByte('\n')
+				}
+				probe.Write(line)
+				probe.WriteByte('\n')
+				if entries, err := cc.ReadAll(context.Background(), bytes.NewReader(probe.Bytes())); err == nil {
+					for _, written := range filesWrittenBy(entries) {
+						if pathMatches(pattern, written) {
+							return true, true
+						}
+					}
+				}
+			}
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	return false, true
+}
+
+// rawLineLiteralToken returns the longest run of pattern characters that must
+// appear verbatim (modulo ASCII case) inside a raw JSON string value, excluding
+// glob metacharacters and characters that JSON encoders may escape ('/', '\', '"').
+func rawLineLiteralToken(pattern string) string {
+	longest := ""
+	for _, seg := range strings.FieldsFunc(pattern, func(r rune) bool {
+		return r == '*' || r == '?' || r == '[' || r == ']' || r == '/' || r == '\\' || r == '"'
+	}) {
+		if len(seg) > len(longest) {
+			longest = seg
+		}
+	}
+	return longest
+}
+
 // filterWroteMatches keeps only sessions that wrote a file matching pattern.
 func filterWroteMatches(matches []cc.IndexEntry, pattern string) []cc.IndexEntry {
+	if len(matches) <= 1 {
+		var out []cc.IndexEntry
+		for _, m := range matches {
+			if sessionWroteMatch(m.FullPath, pattern) {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	keep := make([]bool, len(matches))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for i, m := range matches {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int, path string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			keep[i] = sessionWroteMatch(path, pattern)
+		}(i, m.FullPath)
+	}
+	wg.Wait()
 	var out []cc.IndexEntry
-	for _, m := range matches {
-		if sessionWroteMatch(m.FullPath, pattern) {
+	for i, m := range matches {
+		if keep[i] {
 			out = append(out, m)
 		}
 	}

@@ -344,6 +344,11 @@ func TestNormalizeClaudeURL(t *testing.T) {
 			want:  "4ad70609-2540-4a34-bd81-8f151278ecf4",
 		},
 		{
+			name:  "short artifact url",
+			query: "https://claude.ai/artifact/3iU8FUFimT5RCZALkC1T69",
+			want:  "3iU8FUFimT5RCZALkC1T69",
+		},
+		{
 			name:  "design url",
 			query: "https://claude.ai/design/my-slug",
 			want:  "my-slug",

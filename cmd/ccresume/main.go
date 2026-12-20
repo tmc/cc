@@ -1480,9 +1480,11 @@ func normalizeClaudeURL(query string) string {
 	}
 	segs := strings.Split(strings.Trim(u.Path, "/"), "/")
 	// The identifier is the last path segment for the known forms:
-	//   /code/artifact/<uuid>, /public/artifacts/<uuid>,
+	//   /artifact/<id>, /code/artifact/<uuid>, /public/artifacts/<uuid>,
 	//   /code/session_<id>, /design/<slug>.
 	switch {
+	case len(segs) >= 2 && segs[0] == "artifact":
+		return segs[1]
 	case len(segs) >= 3 && segs[0] == "code" && segs[1] == "artifact":
 		return segs[2]
 	case len(segs) >= 3 && segs[0] == "public" && segs[1] == "artifacts":
@@ -1833,10 +1835,11 @@ func (s searchSpec) run(since time.Duration) ([]cc.IndexEntry, error) {
 	}
 	if s.wrote != "" {
 		matches = filterWroteMatches(matches, s.wrote)
-		// When -wrote is the only filter (so it drove the query), the metadata and
-		// literal-grep passes above cannot find a glob pattern; do the real
-		// structured scan over recent sessions.
-		if len(matches) == 0 && s.query == s.wrote {
+		// When -wrote is a pure wildcard glob (literalToken == ""), the
+		// literal-grep pass above could not narrow candidates; do the full
+		// structured scan over recent sessions. When literalToken != "",
+		// scanRecentSessions already ran that exact literal grep.
+		if len(matches) == 0 && s.query == s.wrote && literalToken(s.wrote) == "" {
 			matches, err = grepWroteMatches(s.wrote, since, s.harness)
 			if err != nil {
 				return nil, err
