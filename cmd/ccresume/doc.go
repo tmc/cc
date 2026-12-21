@@ -47,6 +47,8 @@
 //
 // # Flags
 //
+//	-i           Open the interactive session picker TUI.
+//	-print-cmd   With -i, print the selected resume command to stdout and exit.
 //	-l           Launch claude instead of printing the resume command.
 //	-since dur   Only consider sessions modified within this duration (default 7d;
 //	             the default widens to all history when nothing matches).

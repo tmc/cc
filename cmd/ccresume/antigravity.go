@@ -72,6 +72,17 @@ func antigravityIndexDB(root string) (*sql.DB, error) {
 	return db, nil
 }
 
+// closeAntigravityDBPool closes all cached SQLite handles, e.g. before
+// replacing the process via syscall.Exec.
+func closeAntigravityDBPool() {
+	antigravityDBPool.mu.Lock()
+	defer antigravityDBPool.mu.Unlock()
+	for k, v := range antigravityDBPool.dbs {
+		_ = v.db.Close()
+		delete(antigravityDBPool.dbs, k)
+	}
+}
+
 // antigravityWorkspace reads the workspace recorded by Antigravity alongside
 // brain/. The transcript may contain tool paths without recording a cwd.
 func antigravityWorkspace(sessionPath, id string) string {

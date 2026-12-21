@@ -35,7 +35,9 @@ import (
 )
 
 var (
-	launchFlag    = flag.Bool("l", false, "Launch claude instead of printing command")
+	interactiveFlag = flag.Bool("i", false, "Open interactive session picker TUI")
+	printCmdFlag    = flag.Bool("print-cmd", false, "With -i, print the selected resume command to stdout and exit")
+	launchFlag      = flag.Bool("l", false, "Launch claude instead of printing command")
 	sinceFlag     = flag.String("since", "7d", "Search sessions modified within duration")
 	oneFlag       = flag.Bool("1", false, "Show only the first match")
 	clipFlag      = flag.Bool("clip", true, "Use clipboard as search query (pbpaste)")
@@ -136,6 +138,9 @@ func main() {
 }
 
 func run() error {
+	if *interactiveFlag {
+		return runInteractive()
+	}
 	dir, err := cleanDirectory(*dirFlag)
 	if err != nil {
 		return err
@@ -403,13 +408,33 @@ func cleanHarness(harness string) (string, error) {
 	}
 }
 
+// queryOpts holds per-query options so interactive callers do not race with
+// package-level flag globals.
+type queryOpts struct {
+	subagents bool
+	sort      string
+	pathsOnly bool
+}
+
+func currentQueryOpts() queryOpts {
+	return queryOpts{
+		subagents: *subagentsFlag,
+		sort:      *sortFlag,
+		pathsOnly: *pathsFlag && !*launchFlag,
+	}
+}
+
 func filterMatches(matches []cc.IndexEntry, dir, harness string) []cc.IndexEntry {
+	return filterMatchesWithOpts(matches, dir, harness, currentQueryOpts())
+}
+
+func filterMatchesWithOpts(matches []cc.IndexEntry, dir, harness string, opts queryOpts) []cc.IndexEntry {
 	out := matches[:0]
 	for _, m := range matches {
 		if harness != "" && cc.Harness(m.FullPath) != harness {
 			continue
 		}
-		if !*subagentsFlag && isSubagentSession(m) {
+		if !opts.subagents && isSubagentSession(m) {
 			continue
 		}
 		if dir != "" && !matchDirectory(m, dir) {
@@ -1746,15 +1771,20 @@ func toolUseResultContains(res *cc.ToolUseResult, text string) bool {
 // any session's age, so the mtime bound selects every candidate file.
 const allHistory = 100 * 365 * 24 * time.Hour
 
-// sinceSet reports whether -since was given on the command line.
-func sinceSet() bool {
+// flagExplicitlySet reports whether the named flag was given on the command line.
+func flagExplicitlySet(name string) bool {
 	set := false
 	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "since" {
+		if f.Name == name {
 			set = true
 		}
 	})
 	return set
+}
+
+// sinceSet reports whether -since was given on the command line.
+func sinceSet() bool {
+	return flagExplicitlySet("since")
 }
 
 // searchSpec is one ccresume query: the text to look for and the filters that
@@ -2328,6 +2358,10 @@ func grepCandidates(query string, lists [][]string) ([]string, error) {
 // minutes. Antigravity's chunked transcripts are skipped: they duplicate the
 // conversation's transcript.jsonl, which resolves to the same session.
 func recentFiles(root searchRoot, minutes int) ([]string, error) {
+	return recentFilesWithOpts(root, minutes, currentQueryOpts())
+}
+
+func recentFilesWithOpts(root searchRoot, minutes int, opts queryOpts) ([]string, error) {
 	cutoff := time.Now().Add(-time.Duration(minutes) * time.Minute)
 	if root.kind == "antigravity" {
 		return antigravityRecentFiles(root.dir, cutoff), nil
@@ -2351,7 +2385,7 @@ func recentFiles(root searchRoot, minutes int) ([]string, error) {
 		files = append(files, paths...)
 		mu.Unlock()
 	}
-	shallow := root.kind == "gemini" || (root.kind == "claude" && !*subagentsFlag)
+	shallow := root.kind == "gemini" || (root.kind == "claude" && !opts.subagents)
 	for _, e := range top {
 		name := e.Name()
 		path := filepath.Join(root.dir, name)
@@ -2493,6 +2527,10 @@ func splitLines(out []byte) []string {
 }
 
 func indexEntryForPath(path string, root searchRoot, info os.FileInfo) (cc.IndexEntry, bool) {
+	return indexEntryForPathWithOpts(path, root, info, currentQueryOpts())
+}
+
+func indexEntryForPathWithOpts(path string, root searchRoot, info os.FileInfo, opts queryOpts) (cc.IndexEntry, bool) {
 	if !isResumeSessionPath(path, root.kind) {
 		return cc.IndexEntry{}, false
 	}
@@ -2502,7 +2540,7 @@ func indexEntryForPath(path string, root searchRoot, info os.FileInfo) (cc.Index
 		rel, err := filepath.Rel(root.dir, path)
 		parts := strings.Split(rel, string(filepath.Separator))
 		child := root.kind == "claude" && len(parts) == 4 && parts[2] == "subagents" && strings.HasPrefix(filepath.Base(path), "agent-")
-		if err != nil || len(parts) != 2 && !(*subagentsFlag && child) {
+		if err != nil || len(parts) != 2 && !(opts.subagents && child) {
 			return cc.IndexEntry{}, false
 		}
 	}
@@ -2515,7 +2553,7 @@ func indexEntryForPath(path string, root searchRoot, info os.FileInfo) (cc.Index
 		// the project; the session_meta header on the first line is the only
 		// record of where the session ran and whether it is a subagent.
 		h, ok := codexSessionHeader(path)
-		if !ok || h.id == "" || h.subagent && !*subagentsFlag {
+		if !ok || h.id == "" || h.subagent && !opts.subagents {
 			return cc.IndexEntry{}, false
 		}
 		sessionID = h.id
@@ -2532,7 +2570,7 @@ func indexEntryForPath(path string, root searchRoot, info os.FileInfo) (cc.Index
 		if err != nil || json.Unmarshal(data, &v) != nil || v.ID == "" {
 			return cc.IndexEntry{}, false
 		}
-		if v.ParentID != "" && !*subagentsFlag {
+		if v.ParentID != "" && !opts.subagents {
 			return cc.IndexEntry{}, false
 		}
 		sessionID = v.ID
@@ -2595,7 +2633,7 @@ func indexEntryForPath(path string, root searchRoot, info os.FileInfo) (cc.Index
 		}
 		projectPath = decodePath(parts[0])
 	}
-	if !validSessionID(sessionID) {
+	if !validSessionIDWithOpts(sessionID, opts) {
 		return cc.IndexEntry{}, false
 	}
 	return cc.IndexEntry{
@@ -2757,7 +2795,11 @@ func decodePath(encoded string) string {
 // validSessionID reports whether a session ID is a valid resume target.
 // Subagent transcripts are included only when explicitly requested.
 func validSessionID(id string) bool {
-	return id != "" && (*subagentsFlag || !strings.HasPrefix(id, "agent-"))
+	return validSessionIDWithOpts(id, currentQueryOpts())
+}
+
+func validSessionIDWithOpts(id string, opts queryOpts) bool {
+	return id != "" && (opts.subagents || !strings.HasPrefix(id, "agent-"))
 }
 
 func containsAny(query string, fields ...string) bool {
@@ -2799,6 +2841,11 @@ func resumeInvocation(m cc.IndexEntry) (string, []string) {
 	case "pi":
 		// pi resumes by session file path, not by id.
 		return "pi", []string{"--session", m.FullPath}
+	case "grok":
+		if m.SessionID != "" {
+			return "grok", []string{"--resume", m.SessionID}
+		}
+		return "grok", nil
 	default:
 		if strings.HasPrefix(m.SessionID, "agent-") {
 			if filepath.Base(filepath.Dir(m.FullPath)) == "subagents" {
@@ -2816,7 +2863,40 @@ func resumeInvocation(m cc.IndexEntry) (string, []string) {
 		if m.SessionID != "" {
 			return "claude", []string{"-r", m.SessionID}
 		}
-		return "claude", nil
+	return "claude", nil
+	}
+}
+
+// forkInvocation returns the command and arguments to fork a session when the
+// harness supports native forking.
+func forkInvocation(m cc.IndexEntry) (string, []string, bool) {
+	if _, _, ok := nacread.Split(m.FullPath); ok {
+		return "", nil, false
+	}
+	switch cc.Harness(m.FullPath) {
+	case "codex":
+		if m.SessionID != "" {
+			return "codex", []string{"fork", m.SessionID}, true
+		}
+		return "", nil, false
+	case "pi":
+		if m.FullPath != "" {
+			return "pi", []string{"--fork", m.FullPath}, true
+		}
+		return "", nil, false
+	case "opencode":
+		if m.SessionID != "" {
+			return "opencode", []string{"run", "-s", m.SessionID, "--fork"}, true
+		}
+		return "", nil, false
+	case "antigravity", "gemini", "grok":
+		return "", nil, false
+	default:
+		bin, args := resumeInvocation(m)
+		if bin == "claude" && len(args) == 2 && args[0] == "-r" && args[1] != "" {
+			return "claude", []string{"-r", args[1], "--fork-session"}, true
+		}
+		return "", nil, false
 	}
 }
 
