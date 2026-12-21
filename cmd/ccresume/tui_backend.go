@@ -55,17 +55,25 @@ func (b *tuiBackend) Discover(ctx context.Context, opts resumetui.DiscoverOpts, 
 	cutoff := time.Now().Add(-since)
 
 	var seenMu sync.Mutex
-	seen := make(map[string]bool, 512)
+	seenPath := make(map[string]bool, 512)
+	seenKey := make(map[string]bool, 512)
 	emit := func(s resumetui.Session) bool {
 		if s.FullPath == "" {
 			return true
 		}
+		key := ""
+		if s.Harness != "" && s.ID != "" {
+			key = s.Harness + "\x00" + s.ID
+		}
 		seenMu.Lock()
-		if seen[s.FullPath] {
+		if seenPath[s.FullPath] || (key != "" && seenKey[key]) {
 			seenMu.Unlock()
 			return true
 		}
-		seen[s.FullPath] = true
+		seenPath[s.FullPath] = true
+		if key != "" {
+			seenKey[key] = true
+		}
 		seenMu.Unlock()
 		select {
 		case out <- s:
@@ -814,12 +822,6 @@ func (b *tuiBackend) Preview(ctx context.Context, s resumetui.Session, tab resum
 		pd.Files = files
 		if len(files) == 0 {
 			pd.Body = "No written files or artifacts recorded."
-		} else {
-			var sb strings.Builder
-			for _, f := range files {
-				fmt.Fprintf(&sb, "[%-10s] %s\n", f.Kind, f.Label)
-			}
-			pd.Body = strings.TrimRight(sb.String(), "\n")
 		}
 
 	case resumetui.TabContext:

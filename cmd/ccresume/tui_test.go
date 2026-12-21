@@ -288,6 +288,9 @@ func TestTUIBackendPreviewAndNormalize(t *testing.T) {
 	if len(files.Files) < 2 {
 		t.Fatalf("TabFiles got %d files (%v), want >= 2 (wrote + frame-link)", len(files.Files), files.Files)
 	}
+	if files.Body != "" {
+		t.Errorf("TabFiles Body = %q, want empty when Files is populated", files.Body)
+	}
 
 	// TabContext
 	ctxPreview, err := b.Preview(context.Background(), s, resumetui.TabContext, "")

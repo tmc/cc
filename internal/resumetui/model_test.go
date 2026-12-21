@@ -2,6 +2,8 @@ package resumetui
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -306,7 +308,7 @@ func TestModelStreamingBatchIngestion(t *testing.T) {
 	var many []Session
 	for i := 0; i < 120; i++ {
 		many = append(many, Session{
-			ID:          "s-" + string(rune('a'+(i%26))),
+			ID:          fmt.Sprintf("s-%03d", i),
 			FullPath:    "/p/" + time.Duration(i).String(),
 			Harness:     "claude",
 			Summary:     "Session",
@@ -343,5 +345,91 @@ func TestModelStreamingBatchIngestion(t *testing.T) {
 	}
 	if len(m.sessions) != 120 {
 		t.Errorf("ingested %d sessions, want 120", len(m.sessions))
+	}
+}
+
+func TestModelDeduplicatesByHarnessAndSessionID(t *testing.T) {
+	now := time.Now()
+	older := Session{
+		ID:          "ag-uuid-1234",
+		FullPath:    "/home/.gemini/antigravity/brain/uuid-1234",
+		Harness:     "antigravity",
+		Title:       "Old title",
+		ProjectPath: "/repo/cc",
+		Modified:    now.Add(-5 * time.Minute),
+	}
+	newer := Session{
+		ID:          "uuid-1234",
+		FullPath:    "/home/.gemini/antigravity-cli/brain/uuid-1234",
+		Harness:     "antigravity",
+		Title:       "Fresh title",
+		ProjectPath: "/repo/cc",
+		Modified:    now.Add(-1 * time.Minute),
+	}
+	fb := &fakeBackend{sessions: []Session{older, newer}}
+	m := seedModel(t, fb, Config{CurrentDir: "/repo/cc", NoColor: true})
+	if len(m.sessions) != 1 {
+		t.Fatalf("got %d sessions, want 1 deduplicated session", len(m.sessions))
+	}
+	if m.sessions[0].Title != "Fresh title" {
+		t.Errorf("kept title %q, want %q", m.sessions[0].Title, "Fresh title")
+	}
+}
+
+func TestModelFilesNoDuplicateBodyAndImmediateTabSwitch(t *testing.T) {
+	now := time.Now()
+	fb := &fakeBackend{
+		sessions: []Session{
+			{ID: "cc-1", FullPath: "/p/cc1", Harness: "claude", Summary: "Task", ProjectPath: "/repo/cc", Modified: now.Add(-time.Minute)},
+		},
+		previews: map[PreviewTab]PreviewData{
+			TabFiles: {
+				Tab:   TabFiles,
+				Body:  "DUPLICATE_BODY_SHOULD_NOT_SHOW",
+				Files: []FileItem{{Label: "main.go", Path: "/repo/cc/main.go", Kind: "wrote"}},
+			},
+			TabContext: {
+				Tab:  TabContext,
+				Body: "CONTEXT_BODY_OK",
+			},
+		},
+	}
+	m := seedModel(t, fb, Config{CurrentDir: "/repo/cc", NoColor: true})
+
+	// Switch to TabFiles via Tab -> immediate load (returns previewLoadedMsg, not debounce).
+	_, cmd := m.Update(keyType(tea.KeyTab))
+	if m.previewTab != TabFiles {
+		t.Fatalf("previewTab = %v, want TabFiles", m.previewTab)
+	}
+	if cmd == nil {
+		t.Fatal("expected immediate preview cmd on Tab")
+	}
+	msg := cmd()
+	if _, ok := msg.(previewLoadedMsg); !ok {
+		t.Fatalf("Tab returned %T, want immediate previewLoadedMsg", msg)
+	}
+	m.Update(msg)
+	joined := strings.Join(m.previewLines, "\n")
+	if strings.Contains(joined, "DUPLICATE_BODY_SHOULD_NOT_SHOW") {
+		t.Errorf("TabFiles duplicated PreviewData.Body:\n%s", joined)
+	}
+	if !strings.Contains(joined, "main.go") {
+		t.Errorf("TabFiles missing FileItem label:\n%s", joined)
+	}
+
+	// Switch to TabContext -> stale TabFiles preview must be cleared immediately before load finishes.
+	_, cmd2 := m.Update(keyType(tea.KeyTab))
+	if m.previewTab != TabContext {
+		t.Fatalf("previewTab = %v, want TabContext", m.previewTab)
+	}
+	if m.preview != nil {
+		t.Errorf("stale preview was not cleared on Tab switch")
+	}
+	if cmd2 == nil {
+		t.Fatal("expected immediate preview cmd for TabContext")
+	}
+	m.Update(cmd2())
+	if !strings.Contains(strings.Join(m.previewLines, "\n"), "CONTEXT_BODY_OK") {
+		t.Errorf("TabContext did not load expected body: %v", m.previewLines)
 	}
 }

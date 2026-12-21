@@ -132,9 +132,10 @@ type Model struct {
 	collapsed         map[string]bool
 
 	// Session storage & list view state
-	sessions     []Session
-	sessionIndex map[string]int // FullPath -> index in sessions
-	rows         []ListRow
+	sessions        []Session
+	sessionIndex    map[string]int // FullPath -> index in sessions
+	sessionKeyIndex map[string]int // (harness, normalized ID) -> index in sessions
+	rows            []ListRow
 	cursor       int
 	listOffset   int
 	running      map[string]RunningInfo
@@ -254,6 +255,7 @@ func NewModel(ctx context.Context, backend Backend, cfg Config) *Model {
 		sortExplicit:     cfg.SortExplicit,
 		collapsed:        make(map[string]bool),
 		sessionIndex:     make(map[string]int),
+		sessionKeyIndex:  make(map[string]int),
 		running:          make(map[string]RunningInfo),
 		enrichInFlight:   make(map[string]bool),
 		maxEnrich:        maxEnrich,
@@ -515,10 +517,10 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.triggerOpen()
 	case "tab":
 		m.cyclePreviewTab(1)
-		return m, m.schedulePreview()
+		return m, m.schedulePreviewImmediate()
 	case "shift+tab":
 		m.cyclePreviewTab(-1)
-		return m, m.schedulePreview()
+		return m, m.schedulePreviewImmediate()
 	case "ctrl+d", "pgdown":
 		m.scrollPreview(max(1, m.previewHeight/2))
 		return m, nil
@@ -669,13 +671,13 @@ func (m *Model) handleNavKey(k string) (tea.Model, tea.Cmd) {
 		return m.triggerOpen()
 	case "1":
 		m.previewTab = TabConversation
-		return m, m.schedulePreview()
+		return m, m.schedulePreviewImmediate()
 	case "2":
 		m.previewTab = TabFiles
-		return m, m.schedulePreview()
+		return m, m.schedulePreviewImmediate()
 	case "3":
 		m.previewTab = TabContext
-		return m, m.schedulePreview()
+		return m, m.schedulePreviewImmediate()
 	case " ", "v":
 		if m.toggleRowCollapse() {
 			return m, nil
@@ -1039,21 +1041,65 @@ func (m *Model) filterState() FilterState {
 	}
 }
 
+func sessionDedupKey(s Session) string {
+	if s.ID == "" {
+		return ""
+	}
+	h := strings.ToLower(strings.TrimSpace(s.Harness))
+	id := strings.ToLower(strings.TrimSpace(s.ID))
+	if h == "antigravity" {
+		id = strings.TrimPrefix(id, "ag-")
+	}
+	return h + "\x00" + id
+}
+
 func (m *Model) ingestSessions(batch []Session) {
 	for _, s := range batch {
 		if s.FullPath == "" {
 			continue
 		}
+		key := sessionDedupKey(s)
 		if idx, ok := m.sessionIndex[s.FullPath]; ok {
 			// Preserve already-enriched fields if stub arrives on refresh.
 			if m.sessions[idx].Enriched && !s.Enriched && m.sessions[idx].Modified.Equal(s.Modified) {
 				continue
 			}
 			m.sessions[idx] = s
-		} else {
-			m.sessionIndex[s.FullPath] = len(m.sessions)
-			m.sessions = append(m.sessions, s)
+			if key != "" {
+				m.sessionKeyIndex[key] = idx
+			}
+			continue
 		}
+		if key != "" {
+			if idx, ok := m.sessionKeyIndex[key]; ok {
+				cur := m.sessions[idx]
+				// Prefer the fresher, more enriched, or better-populated entry.
+				replace := false
+				if s.Modified.After(cur.Modified) {
+					replace = true
+				} else if s.Modified.Equal(cur.Modified) {
+					if s.Enriched && !cur.Enriched {
+						replace = true
+					} else if cur.ProjectPath == "" && s.ProjectPath != "" {
+						replace = true
+					} else if cur.Title == "" && s.Title != "" {
+						replace = true
+					}
+				}
+				if replace {
+					delete(m.sessionIndex, cur.FullPath)
+					m.sessions[idx] = s
+					m.sessionIndex[s.FullPath] = idx
+				}
+				continue
+			}
+		}
+		idx := len(m.sessions)
+		m.sessionIndex[s.FullPath] = idx
+		if key != "" {
+			m.sessionKeyIndex[key] = idx
+		}
+		m.sessions = append(m.sessions, s)
 	}
 }
 
@@ -1362,6 +1408,14 @@ func (m *Model) scheduleEnrich() tea.Cmd {
 }
 
 func (m *Model) schedulePreview() tea.Cmd {
+	return m.schedulePreviewWithDelay(previewDebounceDelay)
+}
+
+func (m *Model) schedulePreviewImmediate() tea.Cmd {
+	return m.schedulePreviewWithDelay(0)
+}
+
+func (m *Model) schedulePreviewWithDelay(delay time.Duration) tea.Cmd {
 	if m.backend == nil {
 		return nil
 	}
@@ -1399,8 +1453,16 @@ func (m *Model) schedulePreview() tea.Cmd {
 		m.previewCancel()
 		m.previewCancel = nil
 	}
+	// Clear stale preview content from a different tab immediately on tab switch.
+	if delay == 0 || (m.preview != nil && m.preview.Tab != m.previewTab) {
+		m.preview = nil
+		m.setPreviewContent("")
+	}
 	m.previewLoading = true
-	return tea.Tick(previewDebounceDelay, func(time.Time) tea.Msg {
+	if delay <= 0 {
+		return m.startPreviewLoad(seq)
+	}
+	return tea.Tick(delay, func(time.Time) tea.Msg {
 		return previewDebounceMsg{seq: seq}
 	})
 }
@@ -1501,9 +1563,6 @@ func (m *Model) renderFilesViewport() {
 			kind = "[" + kind + "] "
 		}
 		b.WriteString(prefix + kind + f.Label + "\n")
-	}
-	if m.preview.Body != "" {
-		b.WriteString("\n" + m.preview.Body)
 	}
 	m.setPreviewContent(b.String())
 }

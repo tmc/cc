@@ -1,6 +1,8 @@
 package resumetui
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -201,5 +203,31 @@ func TestPreviewCacheLRU(t *testing.T) {
 	}
 	if _, ok := c.get(k3); !ok {
 		t.Errorf("expected k3 to be cached")
+	}
+}
+
+func TestMatchesScopeSymlinkCanonicalization(t *testing.T) {
+	tmp := t.TempDir()
+	realDir := filepath.Join(tmp, "volumes", "repo")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(tmp, "home-repo")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	sessions := []Session{
+		{ID: "s1", FullPath: "/p/s1", Harness: "antigravity", Summary: "Symlinked repo", ProjectPath: realDir, Modified: now.Add(-time.Minute)},
+	}
+	fs := FilterState{
+		Now:        now,
+		CurrentDir: linkDir,
+		Since:      24 * time.Hour,
+	}
+	rows := BuildRows(sessions, fs, ViewFlat, SortRecency, nil)
+	if len(rows) != 1 || rows[0].Session.ID != "s1" {
+		t.Fatalf("expected symlinked repo to match scope; got %d rows", len(rows))
 	}
 }

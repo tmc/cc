@@ -321,7 +321,7 @@ func (m *Model) renderWideBody(w int) []string {
 	leftTitle := "── Sessions "
 	leftFill := max(0, leftW-utf8.RuneCountInString(leftTitle))
 	tabBar := m.renderPreviewTabHeader()
-	rightFill := max(0, rightW-ansi.StringWidth(tabBar)-2)
+	rightFill := max(0, rightW-ansi.StringWidth(tabBar)-3)
 	header := m.styles.border.Render("├"+leftTitle+strings.Repeat("─", leftFill)+"┬── ") +
 		tabBar +
 		m.styles.border.Render(strings.Repeat("─", rightFill)+"┤")
@@ -628,7 +628,7 @@ func formatCompactAge(now, mod time.Time) (string, bool) {
 
 func (m *Model) renderPreviewTabHeader() string {
 	filesLabel := "[2] Files"
-	if m.preview != nil && len(m.preview.Files) > 0 {
+	if m.preview != nil && m.preview.Tab == TabFiles && len(m.preview.Files) > 0 {
 		filesLabel = fmt.Sprintf("[2] Files (%d)", len(m.preview.Files))
 	}
 	tabs := []struct {

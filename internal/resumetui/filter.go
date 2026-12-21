@@ -6,8 +6,29 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+var canonicalPathCache sync.Map
+
+// canonicalPath resolves symlinks once per path (cached) so symlinked roots
+// such as ~/go/src -> /Volumes/.../go/src match reliably in scope filters.
+func canonicalPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	clean := filepath.Clean(p)
+	if v, ok := canonicalPathCache.Load(clean); ok {
+		return v.(string)
+	}
+	resolved := clean
+	if real, err := filepath.EvalSymlinks(clean); err == nil && real != "" {
+		resolved = filepath.Clean(real)
+	}
+	canonicalPathCache.Store(clean, resolved)
+	return resolved
+}
 
 // ParsedQuery is the structured breakdown of the search bar text.
 type ParsedQuery struct {
@@ -593,7 +614,9 @@ func matchesScope(s *Session, fs FilterState) bool {
 		return true
 	}
 	if fs.CurrentGitCommon != "" && s.GitCommonDir != "" {
-		return filepath.Clean(s.GitCommonDir) == filepath.Clean(fs.CurrentGitCommon)
+		if canonicalPath(s.GitCommonDir) == canonicalPath(fs.CurrentGitCommon) {
+			return true
+		}
 	}
 	if fs.CurrentDir != "" {
 		return sameOrSubdir(s.ProjectPath, fs.CurrentDir)
@@ -607,10 +630,12 @@ func sameOrSubdir(path, base string) bool {
 	}
 	cp := filepath.Clean(path)
 	cb := filepath.Clean(base)
-	if cp == cb {
+	if cp == cb || strings.HasPrefix(cp, cb+string(filepath.Separator)) {
 		return true
 	}
-	return strings.HasPrefix(cp, cb+string(filepath.Separator))
+	rp := canonicalPath(cp)
+	rb := canonicalPath(cb)
+	return rp == rb || strings.HasPrefix(rp, rb+string(filepath.Separator))
 }
 
 func isExactSession(query string, s *Session) bool {

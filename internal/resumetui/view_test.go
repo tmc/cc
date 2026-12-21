@@ -6,6 +6,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestViewResponsiveBreakpointsAndNoColor(t *testing.T) {
@@ -22,17 +23,28 @@ func TestViewResponsiveBreakpointsAndNoColor(t *testing.T) {
 
 	m := seedModel(t, fb, Config{CurrentDir: "/repo/cc", NoColor: true})
 
-	// Wide (120x40): side-by-side split contains '┬' and '┴', zero ANSI escapes under NoColor.
-	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	wide := m.View()
-	if !strings.Contains(wide, "┬") || !strings.Contains(wide, "┴") {
-		t.Errorf("wide layout missing side-by-side split borders:\n%s", wide)
-	}
-	if !strings.Contains(wide, "[1] Conversation") || !strings.Contains(wide, "●") {
-		t.Errorf("wide layout missing preview tab or running indicator")
-	}
-	if strings.Contains(wide, "\x1b[") {
-		t.Errorf("NoColor view must not emit ANSI escape codes")
+	// Wide (120x40 and 130x26): side-by-side split contains '┬' and '┴', zero ANSI escapes under NoColor,
+	// and every line fits within exact terminal width with trailing '┤' on the pane header.
+	for _, sz := range [][2]int{{120, 40}, {130, 26}} {
+		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+		wide := m.View()
+		if !strings.Contains(wide, "┬") || !strings.Contains(wide, "┴") {
+			t.Errorf("wide %dx%d missing side-by-side split borders:\n%s", sz[0], sz[1], wide)
+		}
+		if !strings.Contains(wide, "[1] Conversation") || !strings.Contains(wide, "●") {
+			t.Errorf("wide %dx%d missing preview tab or running indicator", sz[0], sz[1])
+		}
+		if strings.Contains(wide, "\x1b[") {
+			t.Errorf("NoColor view must not emit ANSI escape codes")
+		}
+		for li, line := range strings.Split(wide, "\n") {
+			if w := ansi.StringWidth(line); w > sz[0] {
+				t.Errorf("wide %dx%d line %d overflows width: got %d > %d: %q", sz[0], sz[1], li, w, sz[0], line)
+			}
+			if strings.Contains(line, "┬── ") && !strings.HasSuffix(line, "┤") {
+				t.Errorf("wide %dx%d pane header missing right border '┤': %q", sz[0], sz[1], line)
+			}
+		}
 	}
 
 	// Tall-Narrow (85x36): stacked split (no '┬'), both Sessions and preview tabs visible.

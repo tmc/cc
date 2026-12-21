@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -31,6 +30,9 @@ func runInteractive() error {
 	if err != nil {
 		return err
 	}
+	if dir != "" {
+		dir = preferredProjectPath(dir)
+	}
 	harness, err := cleanHarness(*harnessFlag)
 	if err != nil {
 		return err
@@ -53,11 +55,9 @@ func runInteractive() error {
 	}
 
 	cwd, _ := os.Getwd()
-	if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
-		cwd = resolved
-	}
+	cwd = preferredProjectPath(cwd)
 	var curGitCommon, curBranch string
-	if cur, err := ccgit.ResolveGitContext(""); err == nil {
+	if cur, err := ccgit.ResolveGitContext(cwd); err == nil {
 		curGitCommon = cur.GitCommonDir
 		curBranch = cur.Branch
 	}
