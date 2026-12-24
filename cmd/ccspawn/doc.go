@@ -17,6 +17,7 @@
 //
 //	-team NAME             Team name (required).
 //	-agent NAME            Agent name (required for spawn / -kill).
+//	-mcp-profile LIST      Load only named ccmcp profiles for this launch.
 //	-model M               Model to pass through as --model.
 //	-cwd DIR               Working directory for the agent (default: cwd).
 //	-type TYPE             Agent type (default "general-purpose").

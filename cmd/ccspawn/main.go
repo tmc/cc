@@ -13,10 +13,12 @@ import (
 	"time"
 
 	"github.com/tmc/cc/ccteamcfg"
+	"github.com/tmc/cc/internal/mcpcatalog"
 )
 
 func main() {
 	var (
+		profile      = flag.String("mcp-profile", "", "comma-separated MCP profiles for this launch only")
 		team         = flag.String("team", "", "team name (required)")
 		agent        = flag.String("agent", "", "agent name")
 		model        = flag.String("model", "", "model to use")
@@ -46,18 +48,21 @@ func main() {
 		}
 		err = doKill(*team, *agent)
 	case *agent != "":
-		err = doSpawn(*team, *agent, *model, *cwd, *agentType, *permMode, *allowedTools, *claudeBinary)
+		err = doSpawn(*team, *agent, *model, *cwd, *agentType, *permMode, *allowedTools, *claudeBinary, *profile)
 	default:
 		fmt.Fprintf(os.Stderr, "ccspawn: -agent or -list is required\n")
 		os.Exit(2)
 	}
 	if err != nil {
+		if e, ok := err.(*exec.ExitError); ok {
+			os.Exit(e.ExitCode())
+		}
 		fmt.Fprintf(os.Stderr, "ccspawn: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func doSpawn(team, agent, model, cwd, agentType, permMode, allowedTools, claudeBinary string) error {
+func doSpawn(team, agent, model, cwd, agentType, permMode, allowedTools, claudeBinary, profile string) error {
 	if cwd == "" {
 		var err error
 		cwd, err = os.Getwd()
@@ -66,6 +71,30 @@ func doSpawn(team, agent, model, cwd, agentType, permMode, allowedTools, claudeB
 		}
 	}
 
+	var config string
+	if profile != "" {
+		names := strings.Split(profile, ",")
+		for i, name := range names {
+			names[i] = "@" + strings.TrimPrefix(name, "@")
+		}
+		b, err := mcpcatalog.Render(names)
+		if err != nil {
+			return err
+		}
+		f, err := os.CreateTemp("", "ccspawn-mcp-*.json")
+		if err != nil {
+			return err
+		}
+		config = f.Name()
+		defer os.Remove(config)
+		_, err = f.Write(b)
+		if e := f.Close(); err == nil {
+			err = e
+		}
+		if err != nil {
+			return err
+		}
+	}
 	// Register agent in team config.
 	member := ccteamcfg.TeamMember{
 		AgentID:   agent + "@" + team,
@@ -85,6 +114,9 @@ func doSpawn(team, agent, model, cwd, agentType, permMode, allowedTools, claudeB
 		"--agent-id", agent + "@" + team,
 		"--agent-name", agent,
 		"--team-name", team,
+	}
+	if config != "" {
+		args = append(args, "--mcp-config", config, "--strict-mcp-config")
 	}
 	if model != "" {
 		args = append(args, "--model", model)
@@ -139,8 +171,8 @@ func doSpawn(team, agent, model, cwd, agentType, permMode, allowedTools, claudeB
 	err = cmd.Wait()
 	removePID(team, agent)
 	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			os.Exit(exitErr.ExitCode())
+		if _, ok := err.(*exec.ExitError); ok {
+			return err
 		}
 		return fmt.Errorf("agent exited: %w", err)
 	}
