@@ -2007,8 +2007,7 @@ func sessionRoots() ([]searchRoot, error) {
 	return roots, nil
 }
 
-// antigravityBrains returns the brain directories for all Antigravity homes,
-// including alternate profile homes under ~/.agy-alt/*.
+// antigravityBrains returns the configured Antigravity session directories.
 func antigravityBrains() []string {
 	homes := ccpaths.AntigravityHomes()
 	brains := make([]string, 0, len(homes))

@@ -242,6 +242,17 @@ responses even when a resume omits a model change record.
 
 ### Antigravity and Claude Code teams
 
+Session indexing and `ccresume` search the standard Antigravity desktop
+and CLI stores. To include other profiles, list their absolute data
+directories (the parents of `brain`) in `ANTIGRAVITY_HOMES`. Separate
+paths with `:` on Unix or `;` on Windows.
+
+```sh
+export ANTIGRAVITY_HOMES="$HOME/work/.gemini/antigravity-cli:$HOME/lab/.gemini/antigravity"
+```
+
+This expands discovery only. It leaves the active account unchanged.
+
 For Antigravity, open a conversation directory to include steps saved
 only in the compact log. The reader adds them when the full log has a
 single ordered match and marks them `compact_only`. Open a transcript

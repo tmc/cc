@@ -199,22 +199,29 @@ func TestAntigravityOccurrenceInfo(t *testing.T) {
 }
 
 func TestSearchAntigravityAltProfile(t *testing.T) {
-	realHome := t.TempDir()
-	t.Setenv("HOME", realHome)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	t.Setenv("ANTIGRAVITY_HOME", "")
 	t.Setenv("GEMINI_HOME", "")
-	t.Setenv("CLAUDE_HOME", filepath.Join(realHome, "claude-empty"))
-	t.Setenv("CODEX_HOME", filepath.Join(realHome, "codex-empty"))
-	t.Setenv("OPENCODE_HOME", filepath.Join(realHome, "opencode-empty"))
-	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(realHome, "pi-empty"))
-	t.Setenv("NAC_HOME", filepath.Join(realHome, "nac-empty"))
+	t.Setenv("CLAUDE_HOME", filepath.Join(home, "claude-empty"))
+	t.Setenv("CODEX_HOME", filepath.Join(home, "codex-empty"))
+	t.Setenv("OPENCODE_HOME", filepath.Join(home, "opencode-empty"))
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, "pi-empty"))
+	t.Setenv("NAC_HOME", filepath.Join(home, "nac-empty"))
 
 	const id = "a65e9a66-bded-4be1-b832-5fb1b7fd4bc7"
-	sessionDir := filepath.Join(realHome, ".agy-alt", "juliet", ".gemini", "antigravity-cli", "brain", id)
+	extra := filepath.Join(home, "work")
+	sessionDir := filepath.Join(extra, "brain", id)
 	transcript := filepath.Join(sessionDir, ".system_generated", "logs", "transcript_full.jsonl")
-	writeTextFile(t, transcript, `{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-23T06:05:39Z","content":"Neon/Carbon→Helium split (pre-filled with our spec)"}`+"\n")
+	writeTextFile(t, transcript, `{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-23T06:05:39Z","content":"alternate profile search fixture"}`+"\n")
 
-	matches, err := (searchSpec{query: "Neon/Carbon→Helium split (pre-filled with ou"}).run(24 * time.Hour)
+	spec := searchSpec{query: "alternate profile search fixture"}
+	t.Setenv("ANTIGRAVITY_HOMES", "")
+	if matches, err := spec.run(24 * time.Hour); err != nil || len(matches) != 0 {
+		t.Fatalf("unconfigured search returned %d matches, err = %v", len(matches), err)
+	}
+	t.Setenv("ANTIGRAVITY_HOMES", extra)
+	matches, err := spec.run(24 * time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

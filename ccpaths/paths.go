@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -105,78 +106,30 @@ func AntigravityHome() (string, error) {
 	return filepath.Join(home, ".gemini", "antigravity"), nil
 }
 
-// AntigravityHomes returns all Antigravity data directories on this machine:
-// the primary AntigravityHome, the CLI store under GeminiHome, and — when
-// neither ANTIGRAVITY_HOME nor GEMINI_HOME is explicitly overridden — any
-// alternate profile homes under ~/.agy-alt/*/.gemini/{antigravity,antigravity-cli}
-// (as well as the real home's ~/.gemini store when HOME itself points inside
-// ~/.agy-alt/<profile>). Paths are deduplicated by resolved target.
+// AntigravityHomes returns the desktop and CLI data directories followed
+// by the absolute paths in ANTIGRAVITY_HOMES, in [filepath.SplitList] order.
+// It skips empty, relative and duplicate entries in the list without
+// accessing the file system.
 func AntigravityHomes() []string {
 	var homes []string
-	seen := make(map[string]bool)
-	add := func(dir string, requireExists bool) {
-		if dir == "" {
-			return
+	add := func(dir string) {
+		dir = filepath.Clean(dir)
+		if !slices.Contains(homes, dir) {
+			homes = append(homes, dir)
 		}
-		if requireExists {
-			info, err := os.Stat(dir)
-			if err != nil || !info.IsDir() {
-				return
-			}
+	}
+	if home, err := AntigravityHome(); err == nil {
+		add(home)
+	}
+	if home, err := GeminiHome(); err == nil {
+		add(filepath.Join(home, "antigravity-cli"))
+	}
+	for _, dir := range filepath.SplitList(os.Getenv("ANTIGRAVITY_HOMES")) {
+		if filepath.IsAbs(dir) {
+			add(dir)
 		}
-		clean := filepath.Clean(dir)
-		key := clean
-		if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-			key = resolved
-		}
-		if seen[key] {
-			return
-		}
-		seen[key] = true
-		homes = append(homes, clean)
-	}
-
-	if ah, err := AntigravityHome(); err == nil {
-		add(ah, false)
-	}
-	if gh, err := GeminiHome(); err == nil && gh != "" {
-		add(filepath.Join(gh, "antigravity-cli"), false)
-	}
-	if os.Getenv("ANTIGRAVITY_HOME") != "" || os.Getenv("GEMINI_HOME") != "" {
-		return homes
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return homes
-	}
-	realHome := realHomeForAgyAlt(home)
-	add(filepath.Join(realHome, ".gemini", "antigravity"), true)
-	add(filepath.Join(realHome, ".gemini", "antigravity-cli"), true)
-	altRoot := filepath.Join(realHome, ".agy-alt")
-	entries, err := os.ReadDir(altRoot)
-	if err != nil {
-		return homes
-	}
-	for _, e := range entries {
-		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-			continue
-		}
-		base := filepath.Join(altRoot, e.Name(), ".gemini")
-		add(filepath.Join(base, "antigravity"), true)
-		add(filepath.Join(base, "antigravity-cli"), true)
 	}
 	return homes
-}
-
-// realHomeForAgyAlt strips a trailing /.agy-alt/<profile> suffix when HOME
-// points into an alternate Antigravity profile home.
-func realHomeForAgyAlt(home string) string {
-	clean := filepath.Clean(home)
-	marker := string(filepath.Separator) + ".agy-alt" + string(filepath.Separator)
-	if prefix, _, ok := strings.Cut(clean, marker); ok && prefix != "" {
-		return prefix
-	}
-	return clean
 }
 
 // CodexHome returns the base directory for Codex data.

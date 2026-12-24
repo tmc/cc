@@ -3,6 +3,7 @@ package ccpaths
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -227,67 +228,32 @@ func TestAntigravityHomeOverride(t *testing.T) {
 	}
 }
 
-func TestAntigravityHomesAltProfiles(t *testing.T) {
-	realHome := t.TempDir()
-	mainCLI := filepath.Join(realHome, ".gemini", "antigravity-cli")
-	julietCLI := filepath.Join(realHome, ".agy-alt", "juliet", ".gemini", "antigravity-cli")
-	travisCLI := filepath.Join(realHome, ".agy-alt", "travis", ".gemini", "antigravity-cli")
-	backupDir := filepath.Join(realHome, ".agy-alt", "backup-main")
-	for _, d := range []string{mainCLI, julietCLI, travisCLI, backupDir} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
+func TestAntigravityHomes(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ANTIGRAVITY_HOME", "")
+	t.Setenv("GEMINI_HOME", "")
+	desktop := filepath.Join(home, ".gemini", "antigravity")
+	cli := filepath.Join(home, ".gemini", "antigravity-cli")
+	a := filepath.Join(home, "work")
+	b := filepath.Join(home, "other")
+	for _, tt := range []struct {
+		name string
+		list []string
+		want []string
+	}{
+		{"defaults", nil, []string{desktop, cli}},
+		{"extra", []string{a, b}, []string{desktop, cli, a, b}},
+		{"duplicates", []string{a, cli, a + string(filepath.Separator), desktop}, []string{desktop, cli, a}},
+		{"invalid", []string{"", ".", "relative", b, ""}, []string{desktop, cli, b}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ANTIGRAVITY_HOMES", strings.Join(tt.list, string(os.PathListSeparator)))
+			if got := AntigravityHomes(); !slices.Equal(got, tt.want) {
+				t.Fatalf("AntigravityHomes() = %q, want %q", got, tt.want)
+			}
+		})
 	}
-
-	contains := func(list []string, target string) bool {
-		for _, item := range list {
-			if item == target {
-				return true
-			}
-		}
-		return false
-	}
-
-	t.Run("from real home", func(t *testing.T) {
-		t.Setenv("HOME", realHome)
-		t.Setenv("ANTIGRAVITY_HOME", "")
-		t.Setenv("GEMINI_HOME", "")
-		got := AntigravityHomes()
-		for _, want := range []string{mainCLI, julietCLI, travisCLI} {
-			if !contains(got, want) {
-				t.Errorf("AntigravityHomes() = %v, missing %q", got, want)
-			}
-		}
-	})
-
-	t.Run("from alt home", func(t *testing.T) {
-		t.Setenv("HOME", filepath.Join(realHome, ".agy-alt", "juliet"))
-		t.Setenv("ANTIGRAVITY_HOME", "")
-		t.Setenv("GEMINI_HOME", "")
-		got := AntigravityHomes()
-		for _, want := range []string{julietCLI, mainCLI, travisCLI} {
-			if !contains(got, want) {
-				t.Errorf("AntigravityHomes() from alt home = %v, missing %q", got, want)
-			}
-		}
-		seen := make(map[string]int)
-		for _, h := range got {
-			seen[h]++
-			if seen[h] > 1 {
-				t.Errorf("AntigravityHomes() returned duplicate %q in %v", h, got)
-			}
-		}
-	})
-
-	t.Run("explicit override disables alt scan", func(t *testing.T) {
-		t.Setenv("HOME", realHome)
-		t.Setenv("ANTIGRAVITY_HOME", filepath.Join(realHome, "custom"))
-		t.Setenv("GEMINI_HOME", "")
-		got := AntigravityHomes()
-		if contains(got, julietCLI) || contains(got, travisCLI) {
-			t.Errorf("AntigravityHomes() with ANTIGRAVITY_HOME set leaked alt profiles: %v", got)
-		}
-	})
 }
 
 func TestGrokHome(t *testing.T) {
