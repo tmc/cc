@@ -1,0 +1,13 @@
+exec $CCOBSERVE -html view.html test.jsonl
+grep 'Session history' view.html
+grep 'No Git repository supplied' view.html
+grep '&lt;script&gt;hello&lt;/script&gt;' view.html
+! grep '<script>hello' view.html
+! exec $CCOBSERVE -html view.html test.jsonl
+stderr 'file exists'
+! exec $CCOBSERVE -html out.html -hook $CCOBSERVE test.jsonl
+! exists out.html
+
+-- test.jsonl --
+{"sessionId":"test","type":"user","message":{"role":"user","content":"<script>hello</script>"}}
+{"sessionId":"test","type":"assistant","message":{"role":"assistant","content":"done","stop_reason":"end_turn"}}

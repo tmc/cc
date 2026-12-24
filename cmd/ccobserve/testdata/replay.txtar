@@ -1,0 +1,40 @@
+env CLAUDE_HOME=$WORK/claude CODEX_HOME=$WORK/codex
+exec $CCOBSERVE -replay
+stdout -count=1 '"hook_event_name":"SessionStart"'
+stdout -count=1 '"hook_event_name":"UserPromptSubmit"'
+stdout -count=1 '"hook_event_name":"PostToolUseFailure"'
+stdout -count=1 '"hook_event_name":"Stop"'
+stdout '"tool_name":"Read"'
+stdout '"replay":true'
+stdout '"last_assistant_message":"done"'
+! stdout 'ignore|PreToolUse'
+
+exec $CCOBSERVE -replay -event Stop
+stdout -count=1 '"hook_event_name"'
+stdout '"hook_event_name":"Stop"'
+! stdout 'hello|missing'
+
+! exec $CCOBSERVE -replay -checkpoint .
+stderr 'requires live events'
+
+[GOOS:windows] stop
+chmod 0755 hook
+! exec $CCOBSERVE -replay -hook ./hook
+! stdout .
+stderr -count=4 'exit status 2'
+grep -count=4 '"agent":"claude-code"' log
+
+-- claude/projects/demo/session.jsonl --
+{"sessionId":"s","type":"user","isMeta":true,"message":{"role":"user","content":"ignore"}}
+{"sessionId":"s","type":"user","message":{"role":"user","content":"hello"}}
+{"sessionId":"s","type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read","id":"a","input":{"file_path":"x"}}]}}
+{"sessionId":"s","type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"missing","is_error":true}]}}
+{"sessionId":"s","type":"assistant","message":{"role":"assistant","id":"end","content":[{"type":"thinking","thinking":"ignore"}],"stop_reason":"end_turn"}}
+{"sessionId":"s","type":"assistant","message":{"role":"assistant","id":"end","content":"done","stop_reason":"end_turn"}}
+{"sessionId":"s","type":"system","subtype":"turn_duration"}
+-- hook --
+#!/bin/sh
+read -r line
+echo "$line" >> log
+echo '{"decision":"block"}'
+exit 2

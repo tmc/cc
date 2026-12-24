@@ -1,0 +1,56 @@
+env HOME=$WORK/home CLAUDE_HOME=$WORK/claude CODEX_HOME=$WORK/codex
+exec $CCOBSERVE -list
+stdout 'claude-code +demo-claude +/one'
+stdout 'codex +demo-codex +/two'
+! stdout 'private'
+exec $CCOBSERVE -list -n 1
+stdout -count=1 'demo-'
+exec $CCOBSERVE -harness claude -replay
+stdout 'private-claude'
+! stdout 'private-codex'
+exec $CCOBSERVE -harness codex -replay claude codex
+stdout 'private-codex'
+! stdout 'private-claude'
+exec $CCOBSERVE -dir /one -replay
+stdout 'private-claude'
+! stdout 'private-codex'
+exec $CCOBSERVE -session demo-co -replay
+stdout 'private-codex'
+! stdout 'private-claude'
+exec $CCOBSERVE -session demo-co -session demo-cl -replay
+stdout -count=2 'private-'
+exec $CCOBSERVE -session latest -dir /two -replay
+stdout 'private-codex'
+! stdout 'private-claude'
+! exec $CCOBSERVE -session demo -replay
+stderr 'ambiguous session'
+! stdout .
+! exec $CCOBSERVE -session xyz -replay
+stderr 'no session matches'
+! exec $CCOBSERVE -harness wrong -replay
+stderr 'must be claude or codex'
+[GOOS:windows] stop
+exec /bin/sh -c '"$CCOBSERVE" -pick -harness codex -replay < choice'
+stderr 'Follow session numbers'
+stdout 'private-codex'
+! stdout 'private-claude'
+! exec /bin/sh -c '"$CCOBSERVE" -pick -replay < bad'
+stderr 'expected session number'
+! stdout .
+[!GOOS:darwin] stop
+exec /bin/sh -c '"$CCOBSERVE" daemon print -pick -harness codex -dir /two -hook "$CCOBSERVE" < choice'
+stdout '/rollout.jsonl</string>'
+stdout '<string>-dir</string>'
+stdout '<string>/two</string>'
+stdout '<string>-harness</string>'
+! stdout 'private-codex|-pick|claude.jsonl'
+
+-- choice --
+1
+-- bad --
+0
+-- claude/projects/demo/claude.jsonl --
+{"sessionId":"demo-claude","cwd":"/one","type":"user","message":{"role":"user","content":"private-claude"}}
+-- codex/sessions/demo/rollout.jsonl --
+{"type":"session_meta","payload":{"id":"demo-codex","cwd":"/two"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"private-codex"}]}}

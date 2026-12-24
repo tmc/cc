@@ -29,6 +29,106 @@ This installs every binary in `cmd/`. To install just one, use its package path.
 go install github.com/tmc/cc/cmd/ccfmt@latest
 ```
 
+## Observe sessions without installing hooks
+
+Run `ccobserve` alongside Claude Code or Codex. Try a local replay first.
+
+```sh
+go run ./cmd/ccobserve -replay testdata/sample-session.jsonl
+go run ./cmd/ccobserve -event PostToolUse -hook ./my-observer
+```
+
+Choose sessions by number or ID. The menu shows timestamps, harnesses,
+session IDs and directories. Enter several row numbers with commas.
+
+```sh
+ccobserve -list -n 10
+ccobserve -pick
+ccobserve -harness codex -dir .
+ccobserve -session latest -dir .
+ccobserve -session ID_PREFIX -replay
+```
+
+Use `-dir .` alone to include new sessions in this directory. The picker and
+`-session` pin specific files. Repeat `-session` for multiple IDs. For a
+login job, `ccobserve daemon install -pick -checkpoint "$PWD"` saves your
+choices at installation.
+
+Each observer gets one hook object on stdin. Output cannot affect the
+agent. Only use trusted executables. They can read private session data and
+have your permissions. See [ccobserve](cmd/ccobserve/doc.go) for event
+coverage and replay behavior.
+
+With `git-checkpoint` on PATH, capture the current workspace and index at
+observed turn endings for one working directory. This writes local Git
+objects, including eligible untracked files. The recorded `cwd` must identify the
+configured directory. A symlink to that directory also matches.
+
+```sh
+go run ./cmd/ccobserve -checkpoint "$PWD"
+```
+
+Read the trajectory pointer from the printed checkpoint ref using the
+default notes namespace. Substitute the actual ID below.
+
+```sh
+git notes --ref=checkpoints show refs/checkpoints/ID | jq '.description | fromjson'
+```
+
+The note records the transcript path, session ID and byte offsets without
+embedding prompt or reply text. The snapshot reflects the files when the
+watcher processed the event. Replay cannot reconstruct historical files.
+
+### Review a session with Git diffs
+
+Choose a transcript and save a standalone, private HTML report. The report
+contains prompts, replies, tool inputs and outputs, and matching diffs.
+
+```sh
+ccobserve -pick -repo "$PWD" -html history.html
+```
+
+Select a turn to inspect its tool calls and changes. Choose **All changes**
+to compare checkpoint diffs side by side on a wide screen. Append
+`#changes` to the report URL to open that view directly. The first matched
+checkpoint compares its captured index to its workspace. Later comparisons
+use the previous matched workspace. They can include concurrent edits.
+Missing checkpoints are marked explicitly. The report never uses current
+files to reconstruct an earlier change.
+
+Use `-session ID_PREFIX` instead of `-pick` for a known session. Omit
+`-repo` for the timeline alone. Use a new output path for each report.
+
+### Run ccobserve at login on macOS
+
+Install the tools at stable paths on your PATH. From this checkout with
+`git-checkpoint` alongside it, preview the job before enabling it.
+
+```sh
+go install ./cmd/ccobserve
+(cd ../git-checkpoint && go install .)
+ccobserve daemon print -checkpoint "$PWD"
+ccobserve daemon install -checkpoint "$PWD"
+ccobserve daemon status
+```
+
+For a hook alone, use `ccobserve daemon install -event Stop -hook /path/to/observer`.
+You can combine hooks and checkpoints. The per-user LaunchAgent starts
+immediately and at login. It uses the install directory as its working
+directory and saves absolute PATH entries, hook paths and session roots.
+Only the hooks you select run. Check `~/Library/Logs/com.tmc.ccobserve.log`
+for readiness, failures and checkpoint IDs. Hook stderr also goes there.
+
+```sh
+ccobserve daemon stop       # unload until start or next login
+ccobserve daemon start
+ccobserve daemon uninstall  # remove the job, retain logs and checkpoints
+```
+
+The watcher uses macOS FSEvents and rescans every minute for missed changes.
+Each start skips existing complete records, including anything written
+while stopped. To change options, uninstall and install again.
+
 ## Round-trip a trace
 
 Use `cccat` or `ccfmt -format jsonl` to export one normalized `cc.Entry` per

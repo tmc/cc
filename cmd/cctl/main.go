@@ -43,6 +43,7 @@ var subcommands = map[string]subcommandSpec{
 	"redact":   {binary: "ccredact"},
 	"specgate": {binary: "specgate"},
 	"sync":     {binary: "ccsync"},
+	"observe":  {binary: "ccobserve"},
 	"lanes":    {binary: "cclanes"},
 	"err":      {binary: "ccerr"},
 	"hooks":    {binary: "cchooks"},
@@ -197,6 +198,7 @@ Commands:
   redact       Redact transcripts
   specgate     Check a spec against a reviewer report
   sync         Preview harness configuration changes
+  observe      Stream session events to observers
   lanes        List worktrees, gates and live agents
   err          Find errors and retries
   hooks        Report coding-agent hook configuration

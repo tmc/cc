@@ -1,0 +1,30 @@
+env HOME=$WORK/home
+mkdir home
+mkdir sessions
+! exec $CCOBSERVE daemon install sessions
+stderr 'requires a live -hook or -checkpoint'
+! exec $CCOBSERVE daemon print -replay -hook $CCOBSERVE sessions
+stderr 'requires a live -hook or -checkpoint'
+! exec $CCOBSERVE daemon stop sessions
+stderr 'usage: ccobserve daemon'
+! exec $CCOBSERVE -event PreToolUse sessions
+stderr 'unknown event'
+
+[!GOOS:darwin] stop
+chmod 0755 'hook & log'
+exec $CCOBSERVE daemon print -event Stop -hook './hook & log' sessions
+stdout '<string>com.tmc.ccobserve</string>'
+stdout '<string>daemon</string>'
+stdout '<string>run</string>'
+stdout '<string>Stop</string>'
+stdout '/hook &amp; log</string>'
+stdout '/sessions</string>'
+stdout '<key>KeepAlive</key><true/>'
+! stdout 'StandardOutPath'
+cp stdout preview.plist
+exec /usr/bin/plutil -lint preview.plist
+! exists home/Library
+
+-- hook & log --
+#!/bin/sh
+exit 0
