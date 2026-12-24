@@ -16,6 +16,7 @@ import (
 
 	"github.com/tmc/cc/ccpaths"
 	"github.com/tmc/cc/ccredact"
+	"github.com/tmc/cc/internal/mcpconfig"
 )
 
 func main() {
@@ -323,48 +324,8 @@ func jsonKeyDiff(path string, servers map[string]any) (string, error) {
 	return unified(path+" mcpServers", path+" mcpServers (synced)", a, b), nil
 }
 
-var secretKey = regexp.MustCompile(`(?i)token|secret|key|passw|auth|credential|cookie`)
-
-// redactValue replaces secret-bearing values in a decoded JSON value.
-func redactValue(v any) any {
-	switch v := v.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(v))
-		for k, x := range v {
-			switch {
-			case k == "env" || k == "headers" || k == "http_headers":
-				if m, ok := x.(map[string]any); ok {
-					r := make(map[string]any, len(m))
-					for mk := range m {
-						r[mk] = "REDACTED"
-					}
-					out[k] = r
-				} else {
-					out[k] = "REDACTED"
-				}
-			case secretKey.MatchString(k):
-				if _, ok := x.(string); ok {
-					out[k] = "REDACTED"
-					continue
-				}
-				out[k] = redactValue(x)
-			default:
-				out[k] = redactValue(x)
-			}
-		}
-		return out
-	case []any:
-		out := make([]any, len(v))
-		for i, x := range v {
-			out[i] = redactValue(x)
-		}
-		return out
-	}
-	return v
-}
-
 func renderJSON(v any) string {
-	b, err := json.MarshalIndent(redactValue(v), "", "  ")
+	b, err := json.MarshalIndent(mcpconfig.Redact(v), "", "  ")
 	if err != nil {
 		return fmt.Sprintf("unrenderable: %v\n", err)
 	}
@@ -415,7 +376,7 @@ func redactTOML(toml string) string {
 			out = append(out, m[1]+"{ REDACTED }")
 			continue
 		}
-		if k, _, ok := strings.Cut(line, "="); ok && !strings.HasPrefix(t, "#") && (secretTable || secretKey.MatchString(k)) {
+		if k, _, ok := strings.Cut(line, "="); ok && !strings.HasPrefix(t, "#") && (secretTable || mcpconfig.Sensitive(k)) {
 			out = append(out, strings.TrimRight(k, " ")+" = \"REDACTED\"")
 			continue
 		}
