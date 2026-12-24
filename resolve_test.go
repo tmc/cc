@@ -18,6 +18,7 @@ func setEmptyHomes(t *testing.T, root string) {
 	t.Setenv("CODEX_HOME", filepath.Join(root, "codex-empty"))
 	t.Setenv("OPENCODE_HOME", filepath.Join(root, "opencode-empty"))
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(root, "pi-empty"))
+	t.Setenv("ANTIGRAVITY_HOMES", "")
 	t.Setenv("ANTIGRAVITY_HOME", filepath.Join(root, "antigravity-empty"))
 }
 

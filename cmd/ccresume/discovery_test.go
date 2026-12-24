@@ -162,6 +162,7 @@ func testSessionHomes(t *testing.T) string {
 	t.Setenv("GEMINI_HOME", filepath.Join(root, "gemini-data"))
 	t.Setenv("OPENCODE_HOME", filepath.Join(root, "opencode-data"))
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(root, "pi-data"))
+	t.Setenv("ANTIGRAVITY_HOMES", "")
 	t.Setenv("ANTIGRAVITY_HOME", filepath.Join(root, "agy-data"))
 	t.Setenv("NAC_HOME", filepath.Join(root, "nac-data"))
 	t.Setenv("CC_NAC_STORE", "")
@@ -172,6 +173,7 @@ func TestSessionRootsDeduplicateAntigravity(t *testing.T) {
 	root := testSessionHomes(t)
 	home := filepath.Join(root, "gemini-data", "antigravity-cli")
 	brain := filepath.Join(home, "brain")
+	t.Setenv("ANTIGRAVITY_HOMES", "")
 	t.Setenv("ANTIGRAVITY_HOME", home)
 	if err := os.MkdirAll(brain, 0o755); err != nil {
 		t.Fatal(err)

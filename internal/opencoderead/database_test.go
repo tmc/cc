@@ -153,6 +153,7 @@ func TestMedia(t *testing.T) {
 func TestDiscovery(t *testing.T) {
 	db, path := database(t, string(fixture(t, "opencode.sql")))
 	dir := filepath.Dir(path)
+	t.Setenv("ANTIGRAVITY_HOMES", "")
 	for _, key := range []string{"CLAUDE_HOME", "GEMINI_HOME", "ANTIGRAVITY_HOME", "CODEX_HOME", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"} {
 		t.Setenv(key, filepath.Join(dir, "empty"))
 	}

@@ -20,6 +20,7 @@ func TestForkInvocation(t *testing.T) {
 	t.Setenv("CLAUDE_HOME", filepath.Join(root, "cl"))
 	t.Setenv("CODEX_HOME", filepath.Join(root, "cx"))
 	t.Setenv("GEMINI_HOME", filepath.Join(root, "gm"))
+	t.Setenv("ANTIGRAVITY_HOMES", "")
 	t.Setenv("ANTIGRAVITY_HOME", filepath.Join(root, "agy"))
 	t.Setenv("OPENCODE_HOME", filepath.Join(root, "oc"))
 	t.Setenv("GROK_HOME", filepath.Join(root, "gk"))

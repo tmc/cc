@@ -41,6 +41,7 @@ func TestIndexLeak(t *testing.T) {
 	t.Setenv("CC_INDEX_REDACT", "")
 	// AllIndexEntries discovers several harnesses. Keep every root inside
 	// the fixture, including when the invoking shell set its own overrides.
+	t.Setenv("ANTIGRAVITY_HOMES", "")
 	for _, env := range []string{"CLAUDE_HOME", "GEMINI_HOME", "CODEX_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_HOME", "ANTIGRAVITY_HOME"} {
 		t.Setenv(env, filepath.Join(root, env))
 	}

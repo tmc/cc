@@ -88,6 +88,7 @@ CREATE TABLE episodes (id INTEGER PRIMARY KEY, thread_name TEXT, session_id TEXT
 		}
 	}
 	t.Setenv("CC_NAC_STORE", store)
+	t.Setenv("ANTIGRAVITY_HOMES", "")
 	for _, name := range []string{"CLAUDE_HOME", "GEMINI_HOME", "CODEX_HOME", "OPENCODE_HOME", "PI_CODING_AGENT_DIR", "ANTIGRAVITY_HOME"} {
 		t.Setenv(name, filepath.Join(t.TempDir(), "empty"))
 	}

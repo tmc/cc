@@ -126,6 +126,7 @@ func serviceTestSessions(prefix string, n int) []cass.Session {
 
 func TestIndexRootsSelectsNativeCollectors(t *testing.T) {
 	root := t.TempDir()
+	t.Setenv("ANTIGRAVITY_HOMES", "")
 	t.Setenv("ANTIGRAVITY_HOME", filepath.Join(root, ".gemini", "antigravity"))
 	ag := filepath.Join(root, ".gemini", "antigravity", "brain", "fixture", "task.md")
 	claw := filepath.Join(root, ".openclaw", "agents", "fixture", "sessions", "probe.jsonl")

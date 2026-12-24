@@ -63,6 +63,7 @@ func TestAllIndexEntriesFilters(t *testing.T) {
 	t.Setenv("CODEX_HOME", filepath.Join(root, "codex-empty"))
 	t.Setenv("OPENCODE_HOME", filepath.Join(root, "opencode-empty"))
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(root, "pi-empty"))
+	t.Setenv("ANTIGRAVITY_HOMES", "")
 	t.Setenv("ANTIGRAVITY_HOME", filepath.Join(root, "antigravity-empty"))
 
 	now := time.Now()
@@ -118,6 +119,7 @@ func TestAllIndexEntriesIncludesGeminiCLI(t *testing.T) {
 	t.Setenv("GEMINI_HOME", gemini)
 	t.Setenv("OPENCODE_HOME", filepath.Join(root, "opencode"))
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(root, "pi"))
+	t.Setenv("ANTIGRAVITY_HOMES", "")
 	t.Setenv("ANTIGRAVITY_HOME", filepath.Join(root, "antigravity"))
 
 	now := time.Now().UTC()
@@ -152,6 +154,7 @@ func TestAllIndexEntriesIncludesOpenCode(t *testing.T) {
 	t.Setenv("CODEX_HOME", filepath.Join(root, "codex-empty"))
 	t.Setenv("OPENCODE_HOME", filepath.Join(root, "opencode"))
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(root, "pi-empty"))
+	t.Setenv("ANTIGRAVITY_HOMES", "")
 	t.Setenv("ANTIGRAVITY_HOME", filepath.Join(root, "antigravity-empty"))
 
 	sessionPath := filepath.Join(root, "opencode", "storage", "session", "proj", "ses_index_open.json")

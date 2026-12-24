@@ -15,6 +15,7 @@ func TestAntigravityResumeRecordedWorkspace(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	root := filepath.Join(home, "agy")
+	t.Setenv("ANTIGRAVITY_HOMES", "")
 	t.Setenv("ANTIGRAVITY_HOME", root)
 	project := filepath.Join(home, "project with spaces")
 	session := filepath.Join(root, "brain", "conv")

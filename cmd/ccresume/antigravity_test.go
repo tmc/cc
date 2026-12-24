@@ -16,6 +16,7 @@ func TestSearchAntigravityIndex(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	root := filepath.Join(home, "agy")
+	t.Setenv("ANTIGRAVITY_HOMES", "")
 	t.Setenv("ANTIGRAVITY_HOME", root)
 	if err := os.Mkdir(root, 0o755); err != nil {
 		t.Fatal(err)

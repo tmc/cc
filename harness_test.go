@@ -21,6 +21,7 @@ func setHarnessHomes(t *testing.T, base string) (claude, gemini, codex, grok, an
 	t.Setenv("GEMINI_HOME", gemini)
 	t.Setenv("CODEX_HOME", codex)
 	t.Setenv("GROK_HOME", grok)
+	t.Setenv("ANTIGRAVITY_HOMES", "")
 	t.Setenv("ANTIGRAVITY_HOME", antigravity)
 	// Park opencode and pi homes somewhere harmless and out of the way so their
 	// predicates never accidentally claim a home-tier path.

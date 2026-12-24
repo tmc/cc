@@ -23,6 +23,7 @@ func TestSessionCacheVersions(t *testing.T) {
 	for _, k := range []string{"HOME", "XDG_CACHE_HOME", "CLAUDE_HOME", "CODEX_HOME", "GEMINI_HOME", "OPENCODE_HOME", "PI_CODING_AGENT_DIR"} {
 		t.Setenv(k, root)
 	}
+	t.Setenv("ANTIGRAVITY_HOMES", "")
 	t.Setenv("ANTIGRAVITY_HOME", filepath.Join(root, "antigravity"))
 	t.Setenv("CC_NAC_STORE", filepath.Join(root, "absent.db"))
 	sessionCache = entryCache{}
@@ -358,6 +359,7 @@ func TestAllIndexEntriesOpenCodeCached(t *testing.T) {
 	t.Setenv("CODEX_HOME", filepath.Join(root, "codex-empty"))
 	t.Setenv("OPENCODE_HOME", filepath.Join(root, "opencode"))
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(root, "pi-empty"))
+	t.Setenv("ANTIGRAVITY_HOMES", "")
 	t.Setenv("ANTIGRAVITY_HOME", filepath.Join(root, "antigravity-empty"))
 	t.Setenv("CC_NAC_STORE", filepath.Join(root, "absent.db"))
 	sessionCache = entryCache{}

@@ -15,6 +15,7 @@ import (
 func TestReadAntigravityFullOnly(t *testing.T) {
 	root := t.TempDir()
 	agy := filepath.Join(root, "agy")
+	t.Setenv("ANTIGRAVITY_HOMES", "")
 	t.Setenv("ANTIGRAVITY_HOME", agy)
 	t.Setenv("CLAUDE_HOME", root)
 	t.Setenv("CODEX_HOME", root)
@@ -100,6 +101,7 @@ func TestAntigravityListingRoots(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ANTIGRAVITY_HOMES", "")
 			t.Setenv("ANTIGRAVITY_HOME", tt.home)
 			files, err := cc.FindSessionFiles(context.Background(), time.Hour, "")
 			if err != nil || len(files) != tt.want {
