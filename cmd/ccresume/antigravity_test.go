@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -200,6 +201,9 @@ func TestAntigravityOccurrenceInfo(t *testing.T) {
 }
 
 func TestSearchAntigravityAltProfile(t *testing.T) {
+	if _, err := exec.LookPath("rg"); err != nil {
+		t.Skip("rg not installed")
+	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("ANTIGRAVITY_HOME", "")

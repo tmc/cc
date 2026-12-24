@@ -595,6 +595,9 @@ func TestFileHasToolMatchCommandAndResult(t *testing.T) {
 }
 
 func TestRecentMatchingPathsIncludesOpenCodeSessions(t *testing.T) {
+	if _, err := exec.LookPath("rg"); err != nil {
+		t.Skip("rg not installed")
+	}
 	root := filepath.Join(t.TempDir(), "storage", "session")
 	path := filepath.Join(root, "project", "ses_recent.json")
 	writeTextFile(t, path, `{"id":"ses_recent","directory":"/work/recent","title":"needle opencode"}`)
