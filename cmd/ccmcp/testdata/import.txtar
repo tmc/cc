@@ -1,0 +1,27 @@
+env HOME=$WORK/home
+mkdir home
+! exec $CCMCP import -from codex
+stdout 'sample'
+! stdout 'secret-value'
+! exists .mcp.json
+exec $CCMCP adopt sample -from codex -write
+grep 'sample' .mcp.json
+! exec $CCMCP conflicts -json
+stdout 'args'
+! stdout 'secret-value'
+! exec $CCMCP sync -write
+stderr conflicting
+! exists .pi/mcp.json
+exec $CCMCP sync -resolve sample -write
+exec $CCMCP check
+exec $CCMCP overlay -json
+stdout unmeasured
+exec $CCMCP list -duplicates
+stdout SAMPLE|sample
+-- .codex/config.toml --
+[mcp_servers.sample]
+command="echo"
+args=["hello"]
+env={FOO="secret-value"}
+-- .cursor/mcp.json --
+{"mcpServers":{"sample":{"command":"echo","args":["world"]}}}

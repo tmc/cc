@@ -382,6 +382,7 @@ the full API.
 | [`ccimport`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccimport) | Convert Claude Code session JSONL into Gemini CLI chat format. |
 | [`ccmemory`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccmemory) | List and read Claude Code auto-memory files. |
 | [`specgate`](https://pkg.go.dev/github.com/tmc/cc/cmd/specgate) | Gate a spec on a fresh-context reviewer: fail until every blocker is resolved. |
+| [`ccmcp`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccmcp) | [Compare MCP configurations, manage profiles, review sync plans and inspect tool usage](cmd/ccmcp/doc.go). |
 | [`ccsync`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccsync) | Diff one source of AGENTS.md, skills and MCP servers against Claude, Codex and agy (dry run only). |
 | [`ccconfig`](https://pkg.go.dev/github.com/tmc/cc/cmd/ccconfig) | Manage Claude Code configuration. |
 

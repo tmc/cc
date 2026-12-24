@@ -36,6 +36,7 @@
 //	redact       → ccredact    Redact transcripts.
 //	specgate     → specgate    Check a spec against a reviewer report.
 //	sync         → ccsync      Preview harness configuration changes.
+//	mcp          → ccmcp       Manage MCP servers across harnesses.
 //	observe      → ccobserve   Stream session events to observers.
 //	lanes        → cclanes     List worktrees, gates and live agents.
 //	err          → ccerr       Find errors and retries.

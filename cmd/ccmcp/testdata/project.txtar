@@ -1,0 +1,41 @@
+env HOME=$WORK/home
+mkdir home
+mkdir repo
+cd repo
+exec $CCMCP catalog add swiftpreview -- swiftpreview mcp
+exec $CCMCP catalog list -json
+stdout '"name":"swiftpreview"'
+exec $CCMCP use swiftpreview
+exec $CCMCP add web -url https://example.invalid/mcp
+! exec $CCMCP sync
+stdout 'missing'
+! exists .codex/config.toml
+exec $CCMCP sync -write
+stdout synced
+exec $CCMCP check
+exec $CCMCP diff
+! stdout .
+exec $CCMCP get swiftpreview -json -show-origin
+stdout 'config.toml'
+stdout '"harness":"cursor"'
+stdout '"harness":"pi"'
+stdout '"harness":"grok"'
+grep 'httpUrl' .gemini/settings.json
+grep '"local"' opencode.json
+grep 'swiftpreview' .codex/config.toml
+exec $CCMCP disable swiftpreview -harness codex
+exec $CCMCP sync -write
+exec $CCMCP list -harness codex
+stdout disabled
+exec $CCMCP enable swiftpreview -harness codex
+exec $CCMCP remove swiftpreview
+exec $CCMCP list
+stdout unmanaged
+exec $CCMCP remove swiftpreview -harness codex
+! grep swiftpreview .codex/config.toml
+grep swiftpreview .pi/mcp.json
+exec $CCMCP catalog remove swiftpreview
+! exec $CCMCP use swiftpreview
+! exec $CCMCP sync -harness nac -write
+stderr 'unavailable'
+! exists $HOME/.config/nac/config.toml

@@ -1,0 +1,27 @@
+env HOME=$WORK/home
+mkdir home
+mkdir repo
+cd repo
+exec $CCMCP add local -env CODE=env-secret -- ./missing
+exec $CCMCP add remote -header X-Test=header-secret -url https://example.invalid/mcp
+exec $CCMCP sync -write
+! stdout 'env-secret|header-secret'
+grep 'http_headers' .codex/config.toml
+grep '"servers"' opencode.json
+exec $CCMCP get remote -json
+! stdout 'header-secret'
+exec $CCMCP check
+! exec $CCMCP doctor
+stdout 'executable not found'
+exec $CCMCP catalog add private -env CODE=env-secret -- echo
+! exec $CCMCP use private
+! stderr 'env-secret'
+! grep private .mcp.json
+! exec $CCMCP probe local -harness claude,codex
+stderr 'single harness'
+! exec $CCMCP add bad -env FOO=bar -url https://example.invalid
+! grep bad .mcp.json
+! exec $CCMCP disable local -harness cursor
+stderr 'no supported'
+! exec $CCMCP add local -- duplicate
+stderr 'already exists'

@@ -1,0 +1,44 @@
+env HOME=$WORK/home
+mkdir home
+cp .codex/config.toml original
+! exec $CCMCP sync -write
+stderr 'conflicting'
+cmp original .codex/config.toml
+! exists .gemini/settings.json
+exec $CCMCP sync -write -replace
+exec $CCMCP check
+grep '# stay' .codex/config.toml
+grep 'startup_timeout_sec = 42' .codex/config.toml
+grep 'enabled = false' .codex/config.toml
+grep 'unrelated' .codex/config.toml
+grep 'new-value' .codex/config.toml
+grep 'keep this' opencode.jsonc
+grep 'timeout' opencode.jsonc
+! exists opencode.json
+exec $CCMCP get sample -json
+! stdout 'new-value|arg-secret'
+cp .codex/config.toml synced
+exec $CCMCP sync -write
+cmp synced .codex/config.toml
+-- .mcp.json --
+{"mcpServers":{"sample":{"command":"test","args":["arg-secret"],"env":{"FOO":"new-value"}}}}
+-- .codex/config.toml --
+description = """
+[mcp_servers.sample]
+unrelated
+"""
+[mcp_servers.sample]
+command = "old" # stay
+enabled = false
+startup_timeout_sec = 42
+[mcp_servers.sample.env]
+FOO = "old-value"
+[mcp_servers.unrelated]
+command = "ok"
+-- opencode.jsonc --
+{
+  // keep this
+  "mcp": {
+    "sample": {"type":"local","command":["old"],"timeout":5000,},
+  },
+}

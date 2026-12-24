@@ -1,0 +1,44 @@
+env HOME=$WORK/home
+mkdir home
+mkdir repo
+cd repo
+exec $CCMCP catalog add preview -- echo mcp
+exec $CCMCP catalog add web -url https://example.invalid/mcp
+exec $CCMCP profile create macos preview web
+exec $CCMCP profile list
+stdout macos
+exec $CCMCP use @macos preview
+exec $CCMCP targets -harness codex,pi,gemini -exclude pi -write
+exec $CCMCP sync -write
+exists .codex/config.toml .gemini/settings.json
+! exists .pi/mcp.json .cursor/mcp.json
+exec $CCMCP allow preview a b
+exec $CCMCP deny preview b
+grep enabled_tools .codex/config.toml
+grep disabled_tools .codex/config.toml
+exec $CCMCP allow preview c -harness gemini
+grep includeTools .gemini/settings.json
+exec $CCMCP explain preview -json
+stdout local-policy
+exec $CCMCP duplicates
+stdout preview
+exec $CCMCP conflicts
+exec $CCMCP snapshot -json
+stdout snapshot
+exec $CCMCP history
+stdout snapshot
+exec $CCMCP remove web
+! exec $CCMCP prune
+stdout web
+exec $CCMCP prune -write
+! grep web .codex/config.toml
+grep preview .codex/config.toml
+exec $CCMCP remove preview
+exec $CCMCP prune -write
+grep preview .codex/config.toml
+exec $CCMCP profile remove macos
+! exec $CCMCP use @macos
+exec $CCMCP paths -harness codex
+stdout config.toml
+exec $CCMCP harnesses codex -json
+stdout tool_filter
