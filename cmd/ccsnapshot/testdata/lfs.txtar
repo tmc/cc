@@ -1,0 +1,19 @@
+env HOME=$WORK
+cd agy
+exec sqlite3 conversations/a.db 'create table t(a); insert into t values(123);'
+exec $SNAP -init -dir . antigravity-cli
+exec git show refs/ccsnapshot/antigravity-cli:conversations/a.db
+stdout 'oid sha256:'
+exec git show 'refs/ccsnapshot/antigravity-cli:conversations/a b.pb'
+stdout 'oid sha256:'
+exec git lfs fsck --objects refs/ccsnapshot/antigravity-cli
+exec $SNAP -dir . antigravity-cli
+stdout 'unchanged'
+cp invalid conversations/a.db
+! exec $SNAP -dir . antigravity-cli
+exec git rev-list --count refs/ccsnapshot/antigravity-cli
+stdout '^1$'
+-- agy/conversations/a b.pb --
+opaque
+-- agy/invalid --
+bad sqlite

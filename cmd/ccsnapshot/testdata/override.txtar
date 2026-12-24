@@ -1,0 +1,11 @@
+env HOME=$WORK
+cd agy
+exec git init -q
+cp override .git/info/attributes
+! exec $SNAP -dir . antigravity
+stderr 'missing Git LFS filter'
+! exec git rev-parse --verify refs/ccsnapshot/antigravity
+-- agy/override --
+*.pb -filter
+-- agy/conversations/a.pb --
+opaque

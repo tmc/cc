@@ -1,0 +1,34 @@
+env HOME=$WORK
+cd sessions
+exec $SNAP -n -dir . pi
+stdout '1 files'
+! exists .git
+! exec $SNAP -dir . pi
+stderr 'use -init'
+exec $SNAP -init -dir . pi
+exec git ls-tree -r --name-only refs/ccsnapshot/pi
+stdout 'project/a.jsonl'
+! stdout 'token|ignored|nested'
+exec git add token
+exec $SNAP -dir . pi
+stdout 'unchanged'
+cp new project/a.jsonl
+exec $SNAP -dir . pi
+exec git show refs/ccsnapshot/pi:project/a.jsonl
+stdout 'second'
+exec git show refs/ccsnapshot/pi^:project/a.jsonl
+stdout 'first'
+exec git diff --cached --name-only
+stdout '^token$'
+! stdout 'jsonl'
+! exec git rev-parse --verify HEAD
+-- sessions/project/a.jsonl --
+first
+-- sessions/nested/.git/HEAD --
+ref: refs/heads/main
+-- sessions/nested/ignored.jsonl --
+ignored
+-- sessions/token --
+secret
+-- sessions/new --
+second
