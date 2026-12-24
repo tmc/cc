@@ -29,11 +29,10 @@ func Harness(path string) string {
 	if a, err := filepath.Abs(path); err == nil {
 		abs = a
 	}
-	if ah, _ := ccpaths.AntigravityHome(); under(abs, ah) {
-		return "antigravity" // ANTIGRAVITY_HOME default ~/.gemini/antigravity:
-	} //                        must be tested before gemini (subset of ~/.gemini)
-	if gh, _ := ccpaths.GeminiHome(); under(abs, filepath.Join(gh, "antigravity-cli")) {
-		return "antigravity" // ~/.gemini/antigravity-cli/brain
+	for _, ah := range ccpaths.AntigravityHomes() {
+		if under(abs, ah) {
+			return "antigravity" // must be tested before gemini (subset of ~/.gemini)
+		}
 	}
 	if xh, _ := ccpaths.CodexHome(); under(abs, filepath.Join(xh, "sessions")) {
 		return "codex"

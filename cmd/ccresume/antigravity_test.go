@@ -197,3 +197,35 @@ func TestAntigravityOccurrenceInfo(t *testing.T) {
 		t.Fatalf("spark = %q, want %q", spark, "█▁▁▁▁▁▁▁")
 	}
 }
+
+func TestSearchAntigravityAltProfile(t *testing.T) {
+	realHome := t.TempDir()
+	t.Setenv("HOME", realHome)
+	t.Setenv("ANTIGRAVITY_HOME", "")
+	t.Setenv("GEMINI_HOME", "")
+	t.Setenv("CLAUDE_HOME", filepath.Join(realHome, "claude-empty"))
+	t.Setenv("CODEX_HOME", filepath.Join(realHome, "codex-empty"))
+	t.Setenv("OPENCODE_HOME", filepath.Join(realHome, "opencode-empty"))
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(realHome, "pi-empty"))
+	t.Setenv("NAC_HOME", filepath.Join(realHome, "nac-empty"))
+
+	const id = "a65e9a66-bded-4be1-b832-5fb1b7fd4bc7"
+	sessionDir := filepath.Join(realHome, ".agy-alt", "juliet", ".gemini", "antigravity-cli", "brain", id)
+	transcript := filepath.Join(sessionDir, ".system_generated", "logs", "transcript_full.jsonl")
+	writeTextFile(t, transcript, `{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-23T06:05:39Z","content":"Neon/Carbon→Helium split (pre-filled with our spec)"}`+"\n")
+
+	matches, err := (searchSpec{query: "Neon/Carbon→Helium split (pre-filled with ou"}).run(24 * time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 1 {
+		t.Fatalf("got %d matches, want 1: %#v", len(matches), matches)
+	}
+	if got := rawSessionPath(matches[0].FullPath); got != transcript {
+		t.Fatalf("rawSessionPath = %q, want %q", got, transcript)
+	}
+	bin, args := resumeInvocation(matches[0])
+	if bin != "agy" || len(args) != 2 || args[0] != "--conversation" || args[1] != id {
+		t.Fatalf("resumeInvocation = (%q, %v), want (agy, [--conversation %s])", bin, args, id)
+	}
+}

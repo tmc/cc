@@ -463,14 +463,10 @@ func antigravitySessionRoots() ([]string, error) {
 		roots = append(roots, path)
 	}
 
-	home, err := ccpaths.AntigravityHome()
-	if err == nil {
+	for _, home := range ccpaths.AntigravityHomes() {
 		appendRoot(filepath.Join(home, "brain"))
 	}
-	if home, err := ccpaths.GeminiHome(); err == nil && home != "" {
-		appendRoot(filepath.Join(home, "antigravity-cli", "brain"))
-	}
-	return roots, err
+	return roots, nil
 }
 
 func antigravityIndexEntries(cutoff time.Time, project string) ([]IndexEntry, error) {

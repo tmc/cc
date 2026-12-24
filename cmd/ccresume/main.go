@@ -2007,17 +2007,13 @@ func sessionRoots() ([]searchRoot, error) {
 	return roots, nil
 }
 
-// antigravityBrains returns the export directories for both Antigravity homes.
+// antigravityBrains returns the brain directories for all Antigravity homes,
+// including alternate profile homes under ~/.agy-alt/*.
 func antigravityBrains() []string {
-	var brains []string
-	if ah, _ := ccpaths.AntigravityHome(); ah != "" {
-		brains = append(brains, filepath.Join(ah, "brain"))
-	}
-	if gh, _ := ccpaths.GeminiHome(); gh != "" {
-		brain := filepath.Join(gh, "antigravity-cli", "brain")
-		if len(brains) == 0 || brains[0] != brain {
-			brains = append(brains, brain)
-		}
+	homes := ccpaths.AntigravityHomes()
+	brains := make([]string, 0, len(homes))
+	for _, h := range homes {
+		brains = append(brains, filepath.Join(h, "brain"))
 	}
 	return brains
 }
