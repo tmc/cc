@@ -161,6 +161,25 @@ func appendTestTail(t *testing.T, path, text string) {
 	}
 }
 
+func TestTailEndOffsets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	first := `{"type":"user","message":{"role":"user","content":"héllo"}}` + "\n"
+	second := `{"type":"assistant","message":{"role":"assistant","content":"hi"}}` + "\n"
+	writeTestFile(t, path, first+second+first[:5])
+	tail, err := NewTail(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update, err := tail.Poll(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int64{int64(len(first)), int64(len(first) + len(second))}
+	if !reflect.DeepEqual(update.EndOffsets, want) {
+		t.Fatalf("end offsets = %v, want %v", update.EndOffsets, want)
+	}
+}
+
 func TestTailPartialUsage(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.jsonl")
 	prefix := `{"type":"assistant","message":{"role":"assistant","content":"héllo"}}` + "\n"

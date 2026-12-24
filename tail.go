@@ -45,12 +45,13 @@ type TailRevision struct {
 // unterminated final line; it is not committed and must not be accumulated.
 // Returned data is independent of the Tail and of earlier poll results.
 type TailUpdate struct {
-	Replace   bool
-	Entries   []Entry
-	Revisions []TailRevision
-	Partial   *Entry
-	Offset    int64
-	Summary   SessionSummary
+	Replace    bool
+	Entries    []Entry
+	EndOffsets []int64 // byte offset after each entry’s newline, nil for snapshot readers
+	Revisions  []TailRevision
+	Partial    *Entry
+	Offset     int64
+	Summary    SessionSummary
 }
 
 // NewTail prepares a tail for path. The file is opened by Poll. Paths are made
@@ -201,6 +202,7 @@ func (t *Tail) Poll(ctx context.Context) (TailUpdate, error) {
 				}
 				next.summary.add(e)
 				update.Entries = append(update.Entries, e)
+				update.EndOffsets = append(update.EndOffsets, next.offset)
 				next.count++
 			}
 		}
