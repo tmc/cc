@@ -6,7 +6,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/tmc/cc"
 	"github.com/tmc/cc/ccpaths"
 	"github.com/tmc/cc/ccusage"
+	"github.com/tmc/cc/internal/mcpusage"
 	"github.com/tmc/cc/internal/transcript"
 )
 
@@ -66,7 +69,7 @@ func main() {
 	mode := "sessions"
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "characteristics", "watch", "weekday", "repos":
+		case "characteristics", "watch", "weekday", "repos", "mcp":
 			mode = os.Args[1]
 			os.Args = append([]string{os.Args[0]}, os.Args[2:]...)
 		}
@@ -88,6 +91,28 @@ func run(mode string) error {
 		return fmt.Errorf("no files specified; use file args or -since flag")
 	}
 
+	if mode == "mcp" {
+		var cutoff time.Time
+		if *sinceFlag != "" {
+			d, err := ccpaths.ParseDuration(*sinceFlag)
+			if err != nil {
+				return err
+			}
+			cutoff = time.Now().Add(-d)
+		}
+		r, err := mcpusage.Read(context.Background(), files, cutoff)
+		if err != nil {
+			return err
+		}
+		if *formatFlag == "json" {
+			return json.NewEncoder(os.Stdout).Encode(r)
+		}
+		fmt.Printf("files %d entries %d undated %d\n", r.Files, r.Entries, r.Undated)
+		for _, name := range slices.Sorted(maps.Keys(r.Calls)) {
+			fmt.Printf("%s calls=%d observed_failures=%d\n", name, r.Calls[name], r.Failed[name])
+		}
+		return nil
+	}
 	if mode == "characteristics" {
 		return runCharacteristics(files)
 	}

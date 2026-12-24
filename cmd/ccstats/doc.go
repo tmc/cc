@@ -14,6 +14,8 @@
 // file's harness is named, so a harness that counts cached tokens inside its
 // input count is not counted twice. Both honor -unit, -n, and -format.
 //
+// ccstats mcp counts MCP tool calls and observed failures per tool.
+//
 // ccstats watch refreshes the characteristics report every 60 seconds.
 //
 // # Usage
