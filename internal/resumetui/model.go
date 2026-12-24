@@ -136,9 +136,9 @@ type Model struct {
 	sessionIndex    map[string]int // FullPath -> index in sessions
 	sessionKeyIndex map[string]int // (harness, normalized ID) -> index in sessions
 	rows            []ListRow
-	cursor       int
-	listOffset   int
-	running      map[string]RunningInfo
+	cursor          int
+	listOffset      int
+	running         map[string]RunningInfo
 
 	// Discovery streaming
 	discoverGen    int

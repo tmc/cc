@@ -88,22 +88,22 @@ func (m *Model) splitWidths() (leftW, rightW int) {
 }
 
 type tuiStyles struct {
-	noColor      bool
-	border       lipgloss.Style
-	dim          lipgloss.Style
-	bold         lipgloss.Style
-	running      lipgloss.Style
-	ageRecent    lipgloss.Style
-	sparkline    lipgloss.Style
-	activeTab    lipgloss.Style
-	selectedRow  lipgloss.Style
-	customTitle  lipgloss.Style
-	chipActive   lipgloss.Style
-	chipMuted    lipgloss.Style
-	modeBadge    lipgloss.Style
-	toast        lipgloss.Style
-	groupHeader  lipgloss.Style
-	needsYou     lipgloss.Style
+	noColor     bool
+	border      lipgloss.Style
+	dim         lipgloss.Style
+	bold        lipgloss.Style
+	running     lipgloss.Style
+	ageRecent   lipgloss.Style
+	sparkline   lipgloss.Style
+	activeTab   lipgloss.Style
+	selectedRow lipgloss.Style
+	customTitle lipgloss.Style
+	chipActive  lipgloss.Style
+	chipMuted   lipgloss.Style
+	modeBadge   lipgloss.Style
+	toast       lipgloss.Style
+	groupHeader lipgloss.Style
+	needsYou    lipgloss.Style
 }
 
 func newStyles(noColor bool) tuiStyles {

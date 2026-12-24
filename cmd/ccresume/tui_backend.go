@@ -34,11 +34,11 @@ const (
 	// JSONL transcripts never stall the interactive picker.
 	largeJSONLThreshold = 5 << 20 // 5 MB
 
-	peekHeadBytes       = 32 << 10  // 32 KB
-	peekTailBytes       = 64 << 10  // 64 KB
-	previewTailBytes    = 256 << 10 // 256 KB
-	previewMaxEntries   = 30
-	filesScanTailBytes  = 2 << 20 // 2 MB bounded tail scan for huge files in TabFiles
+	peekHeadBytes      = 32 << 10  // 32 KB
+	peekTailBytes      = 64 << 10  // 64 KB
+	previewTailBytes   = 256 << 10 // 256 KB
+	previewMaxEntries  = 30
+	filesScanTailBytes = 2 << 20 // 2 MB bounded tail scan for huge files in TabFiles
 )
 
 type tuiBackend struct {

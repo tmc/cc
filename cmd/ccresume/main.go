@@ -38,25 +38,25 @@ var (
 	interactiveFlag = flag.Bool("i", false, "Open interactive session picker TUI")
 	printCmdFlag    = flag.Bool("print-cmd", false, "With -i, print the selected resume command to stdout and exit")
 	launchFlag      = flag.Bool("l", false, "Launch claude instead of printing command")
-	sinceFlag     = flag.String("since", "7d", "Search sessions modified within duration")
-	oneFlag       = flag.Bool("1", false, "Show only the first match")
-	clipFlag      = flag.Bool("clip", true, "Use clipboard as search query (pbpaste)")
-	pathsFlag     = flag.Bool("paths", false, "Print raw session file paths instead of resume commands")
-	subagentsFlag = flag.Bool("subagents", false, "Include subagent sessions (Claude subagents resume their parent)")
-	hasFlag       = flag.String("has", "", "Only include sessions whose transcript contains this literal text")
-	cmdFlag       = flag.String("cmd", "", "Only include sessions with a tool command containing this literal text")
-	resultFlag    = flag.String("result", "", "Only include sessions with a tool result containing this literal text")
-	wroteFlag     = flag.String("wrote", "", "Only include sessions that wrote a file matching this path or glob")
-	dirFlag       = flag.String("dir", "", "Only include sessions recorded in this directory")
-	harnessFlag   = flag.String("harness", "", "Only include sessions from this harness")
-	sidSideFlag   = flag.String("sid-side", "src", "When a query is an it2 send-text line, resume the src or dst pane")
-	sortFlag      = flag.String("sort", "relevance", "Order matches by relevance or recency")
-	infoFlag      = flag.Bool("info", false, "Annotate each resume line with session name, size, an occurrence sparkline, and running state (implies -show-is-running)")
-	runningFlag   = flag.Bool("show-is-running", false, "Annotate each resume line whose session is already running as a process")
-	infoLineFlag   = flag.Bool("info-line", false, "Print the -info annotation on its own line under each resume command (implies -info)")
-	noColorFlag    = flag.Bool("no-color", false, "Disable ANSI color in -info annotations")
-	cpuProfileFlag = flag.String("cpuprofile", "", "Write CPU profile to file")
-	memProfileFlag = flag.String("memprofile", "", "Write memory profile to file")
+	sinceFlag       = flag.String("since", "7d", "Search sessions modified within duration")
+	oneFlag         = flag.Bool("1", false, "Show only the first match")
+	clipFlag        = flag.Bool("clip", true, "Use clipboard as search query (pbpaste)")
+	pathsFlag       = flag.Bool("paths", false, "Print raw session file paths instead of resume commands")
+	subagentsFlag   = flag.Bool("subagents", false, "Include subagent sessions (Claude subagents resume their parent)")
+	hasFlag         = flag.String("has", "", "Only include sessions whose transcript contains this literal text")
+	cmdFlag         = flag.String("cmd", "", "Only include sessions with a tool command containing this literal text")
+	resultFlag      = flag.String("result", "", "Only include sessions with a tool result containing this literal text")
+	wroteFlag       = flag.String("wrote", "", "Only include sessions that wrote a file matching this path or glob")
+	dirFlag         = flag.String("dir", "", "Only include sessions recorded in this directory")
+	harnessFlag     = flag.String("harness", "", "Only include sessions from this harness")
+	sidSideFlag     = flag.String("sid-side", "src", "When a query is an it2 send-text line, resume the src or dst pane")
+	sortFlag        = flag.String("sort", "relevance", "Order matches by relevance or recency")
+	infoFlag        = flag.Bool("info", false, "Annotate each resume line with session name, size, an occurrence sparkline, and running state (implies -show-is-running)")
+	runningFlag     = flag.Bool("show-is-running", false, "Annotate each resume line whose session is already running as a process")
+	infoLineFlag    = flag.Bool("info-line", false, "Print the -info annotation on its own line under each resume command (implies -info)")
+	noColorFlag     = flag.Bool("no-color", false, "Disable ANSI color in -info annotations")
+	cpuProfileFlag  = flag.String("cpuprofile", "", "Write CPU profile to file")
+	memProfileFlag  = flag.String("memprofile", "", "Write memory profile to file")
 )
 
 const (
@@ -2858,7 +2858,7 @@ func resumeInvocation(m cc.IndexEntry) (string, []string) {
 		if m.SessionID != "" {
 			return "claude", []string{"-r", m.SessionID}
 		}
-	return "claude", nil
+		return "claude", nil
 	}
 }
 
